@@ -1,6 +1,7 @@
 /* The row of city clocks: layout, drawing, the editor with its searchable city
  * list, and the saved configuration. */
 #include "clocks.h"
+#include "geo.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -62,6 +63,39 @@ static int nzones;
 static int matches[MAX_ZONES], nmatches;
 static int cursor, top, page = 10; /* list position and scrolling */
 static char query[32];
+
+/* extra lists cities that have no time zone of their own, with the zone each
+ * keeps and where it is, along with UTC.
+ */
+static const struct {
+    const char *label, *tz, *country;
+    double lat, lon;
+} extra[] = {
+    {"UTC", "UTC", "", 0, 0},
+    {"Abu Dhabi", "Asia/Dubai", "United Arab Emirates", 24.45, 54.38},
+    {"Abuja", "Africa/Lagos", "Nigeria", 9.06, 7.5},
+    {"Ankara", "Europe/Istanbul", "Turkey", 39.93, 32.86},
+    {"Astana", "Asia/Almaty", "Kazakhstan", 51.17, 71.45},
+    {"Bern", "Europe/Zurich", "Switzerland", 46.95, 7.45},
+    {"Cape Town", "Africa/Johannesburg", "South Africa", -33.92, 18.42},
+    {"Dodoma", "Africa/Dar_es_Salaam", "Tanzania", -6.17, 35.74},
+    {"Hanoi", "Asia/Ho_Chi_Minh", "Vietnam", 21.03, 105.85},
+    {"Naypyidaw", "Asia/Yangon", "Myanmar", 19.76, 96.08},
+    {"Quito", "America/Guayaquil", "Ecuador", -0.18, -78.47},
+    {"Rabat", "Africa/Casablanca", "Morocco", 34.02, -6.84},
+    {"Sucre", "America/La_Paz", "Bolivia", -19.04, -65.26},
+    {"Yaounde", "Africa/Douala", "Cameroon", 3.87, 11.52},
+    {"Beijing", "Asia/Shanghai", "China", 39.9, 116.41},
+    {"Brasilia", "America/Sao_Paulo", "Brazil", -15.79, -47.88},
+    {"Canberra", "Australia/Sydney", "Australia", -35.28, 149.13},
+    {"Delhi", "Asia/Kolkata", "India", 28.61, 77.21},
+    {"Islamabad", "Asia/Karachi", "Pakistan", 33.69, 73.06},
+    {"Manchester", "Europe/London", "Britain (UK)", 53.48, -2.24},
+    {"Ottawa", "America/Toronto", "Canada", 45.42, -75.7},
+    {"Pretoria", "Africa/Johannesburg", "South Africa", -25.75, 28.19},
+    {"Washington DC", "America/New_York", "United States", 38.91, -77.04},
+    {"Wellington", "Pacific/Auckland", "New Zealand", -41.29, 174.78},
+};
 
 /* set_tz makes tz the time zone used by localtime_r. It changes the process
  * environment, so callers set it back to UTC when done.
@@ -202,6 +236,121 @@ static int london_is_gmt(time_t tt)
     return !tm.tm_isdst;
 }
 
+/* read_angle parses one half of an ISO 6709 position, such as "+404251" or
+ * "-0740023": a sign, degrees in the given number of digits, minutes and
+ * perhaps seconds. It returns the position after it.
+ */
+static const char *read_angle(const char *p, int digits, double *out)
+{
+    int sign = *p++ == '-' ? -1 : 1;
+    double v = 0, unit = 1;
+    for (int width = digits; isdigit((unsigned char)*p); width = 2, unit /= 60) {
+        int part = 0;
+        for (int i = 0; i < width && isdigit((unsigned char)*p); i++)
+            part = part * 10 + *p++ - '0';
+        v += part * unit;
+    }
+    *out = sign * v;
+    return p;
+}
+
+/* zone_position looks up the coordinates of a zone's city in the system time
+ * zone table. It returns 0 if the zone is not listed.
+ */
+static int zone_position(const char *name, double *lat, double *lon)
+{
+    FILE *f = fopen(ZONEINFO "/zone.tab", "r");
+    if (!f)
+        return 0;
+    char line[256];
+    int found = 0;
+    while (!found && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *coords = strchr(line, '\t');
+        char *tz = coords ? strchr(coords + 1, '\t') : NULL;
+        if (line[0] == '#' || !tz)
+            continue;
+        tz++;
+        tz[strcspn(tz, "\t")] = 0;
+        if (!strcmp(tz, name)) {
+            read_angle(read_angle(coords + 1, 2, lat), 3, lon);
+            found = 1;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+/* find_place looks up where a clock's city is: among the extra cities if both
+ * its name and zone match, and otherwise by zone in the system table, following
+ * a link such as Europe/Belfast to the zone it stands for. It
+ * returns 0 if the place is unknown, as for UTC or a POSIX TZ rule.
+ */
+static int find_place(const City *c, double *lat, double *lon)
+{
+    for (size_t i = 0; i < sizeof extra / sizeof *extra; i++)
+        if (!strcmp(c->label, extra[i].label) && !strcmp(c->tz, extra[i].tz)) {
+            *lat = extra[i].lat;
+            *lon = extra[i].lon;
+            return strcmp(c->tz, "UTC") != 0;
+        }
+    if (zone_position(c->tz, lat, lon))
+        return 1;
+    char path[300];
+    snprintf(path, sizeof path, ZONEINFO "/%s", c->tz);
+    char *real = realpath(path, NULL);
+    size_t skip = strlen(ZONEINFO "/");
+    int found = real && !strncmp(real, ZONEINFO "/", skip) &&
+                zone_position(real + skip, lat, lon);
+    free(real);
+    return found;
+}
+
+/* place is find_place with the answers remembered, as the row is redrawn every
+ * second.
+ */
+static int place(const City *c, double *lat, double *lon)
+{
+    static struct {
+        City city;
+        double lat, lon;
+        int found;
+    } seen[MAX_CITIES * 2];
+    static int count, next;
+    for (int i = 0; i < count; i++)
+        if (!strcmp(seen[i].city.label, c->label) && !strcmp(seen[i].city.tz, c->tz)) {
+            *lat = seen[i].lat;
+            *lon = seen[i].lon;
+            return seen[i].found;
+        }
+    int i = next++ % (MAX_CITIES * 2);
+    if (count < MAX_CITIES * 2)
+        count++;
+    seen[i].city = *c;
+    seen[i].lat = seen[i].lon = 0;
+    seen[i].found = find_place(c, &seen[i].lat, &seen[i].lon);
+    *lat = seen[i].lat;
+    *lon = seen[i].lon;
+    return seen[i].found;
+}
+
+/* sun_color returns the colour for a clock: white while the sun is up, orange
+ * in civil twilight and blue at night, matching the map. If the city's
+ * position is unknown it guesses day from 07:00 to 19:00 local time.
+ */
+static uint32_t sun_color(const City *c, double t, int hour)
+{
+    double lat, lon, slat, slon;
+    if (!place(c, &lat, &lon))
+        return hour >= 7 && hour < 19 ? 0xffffff : 0x7d93c0;
+    subsolar(t, &slat, &slon);
+    double up = sin(lat * DEG) * sin(slat * DEG) +
+                cos(lat * DEG) * cos(slat * DEG) * cos((lon - slon) * DEG);
+    double el = asin(fmax(-1, fmin(1, up))) / DEG;
+    /* sunrise and sunset are at -0.83, allowing for refraction */
+    return el > -0.83 ? 0xffffff : el > -6 ? 0xe89050 : 0x7d93c0;
+}
+
 /* layout decides which clocks fit across width columns at time tt. It fills
  * shown with what each slot displays and index with the entry of cities[] that
  * the slot stands for, and returns the number of slots.
@@ -285,8 +434,8 @@ static int day_offset(const struct tm *loc, const struct tm *utc)
 }
 
 /* clocks_draw draws the key help at row y and the clocks on the two rows
- * below. Daytime clocks are white, night-time ones blue and the UTC reference
- * yellow, and +1 or -1 marks a date differing from the UTC date. In the editor
+ * below. Clocks are coloured by the sun over each city (see sun_color), except
+ * the UTC reference, which is yellow; and +1 or -1 marks a date differing from the UTC date. In the editor
  * the highlighted clock is shown on blue.
  */
 void clocks_draw(Screen *s, int y, double t)
@@ -323,8 +472,7 @@ void clocks_draw(Screen *s, int y, double t)
         int x = i * s->w / fit + (s->w / fit - CELL_W) / 2;
         int day = day_offset(&loc, &utc);
         int is_utc = !strcmp(c->tz, "UTC") || (gmt && !strcmp(c->tz, "Europe/London"));
-        uint32_t fg = is_utc ? 0xffe14d
-                    : loc.tm_hour >= 7 && loc.tm_hour < 19 ? 0xffffff : 0x7d93c0;
+        uint32_t fg = is_utc ? 0xffe14d : sun_color(c, t, loc.tm_hour);
         uint32_t name_fg = 0x8aa0b8, bg = BAR_BG;
         if (mode != CLOSED && index[i] == chosen) {
             fg = name_fg = 0xffffff;
@@ -433,41 +581,14 @@ static void sort_zones(time_t tt)
 }
 
 /* load_zones builds the city list, once, from the system time zone table. A
- * few capitals that have no zone of their own are added under the zone they
- * keep, along with UTC.
+ * cities in extra are added first.
  */
 static void load_zones(void)
 {
-    static const char *const extra[][3] = {
-        {"UTC", "UTC", ""},
-        {"Abu Dhabi", "Asia/Dubai", "United Arab Emirates"},
-        {"Abuja", "Africa/Lagos", "Nigeria"},
-        {"Ankara", "Europe/Istanbul", "Turkey"},
-        {"Astana", "Asia/Almaty", "Kazakhstan"},
-        {"Bern", "Europe/Zurich", "Switzerland"},
-        {"Cape Town", "Africa/Johannesburg", "South Africa"},
-        {"Dodoma", "Africa/Dar_es_Salaam", "Tanzania"},
-        {"Hanoi", "Asia/Ho_Chi_Minh", "Vietnam"},
-        {"Naypyidaw", "Asia/Yangon", "Myanmar"},
-        {"Quito", "America/Guayaquil", "Ecuador"},
-        {"Rabat", "Africa/Casablanca", "Morocco"},
-        {"Sucre", "America/La_Paz", "Bolivia"},
-        {"Yaounde", "Africa/Douala", "Cameroon"},
-        {"Beijing", "Asia/Shanghai", "China"},
-        {"Brasilia", "America/Sao_Paulo", "Brazil"},
-        {"Canberra", "Australia/Sydney", "Australia"},
-        {"Delhi", "Asia/Kolkata", "India"},
-        {"Islamabad", "Asia/Karachi", "Pakistan"},
-        {"Manchester", "Europe/London", "Britain (UK)"},
-        {"Ottawa", "America/Toronto", "Canada"},
-        {"Pretoria", "Africa/Johannesburg", "South Africa"},
-        {"Washington DC", "America/New_York", "United States"},
-        {"Wellington", "Pacific/Auckland", "New Zealand"},
-    };
     if (nzones)
         return;
     for (size_t i = 0; i < sizeof extra / sizeof *extra; i++)
-        add_zone(extra[i][0], extra[i][1], extra[i][2]);
+        add_zone(extra[i].label, extra[i].tz, extra[i].country);
 
     char line[256], country[48];
     FILE *f = fopen(ZONEINFO "/zone.tab", "r");

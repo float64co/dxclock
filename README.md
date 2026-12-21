@@ -36,6 +36,11 @@ favour of Brasilia; London is highlighted as the UTC reference.
 Satellites are ordered by distance over the ground from your position. The
 order holds while you step through it and is retaken after 30 seconds idle.
 
+## Clocks
+
+Clocks are white when the sun is up over the city, orange in twilight and blue
+at night, to match the map. The UTC reference is yellow.
+
 ## Editing the clocks
 
 Press `e`, pick a clock with the left and right arrows and press Enter. Search

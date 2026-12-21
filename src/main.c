@@ -29,7 +29,7 @@
 /* VERSION is reported by --version. TLE_URL and FREQ_URL are where elements
  * and frequencies come from, and MAX_SATS bounds the list.
  */
-#define VERSION "0.0.4"
+#define VERSION "0.0.5"
 #define TLE_URL "https://www.amsat.org/tle/current/nasabare.txt"
 #define MAX_SATS 256
 #define FREQ_URL "https://db.satnogs.org/api/transmitters/?format=json"

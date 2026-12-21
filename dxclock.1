@@ -1,4 +1,4 @@
-.TH DXCLOCK 1 "2026-12-21" "dxclock 0.0.1" "User Commands"
+.TH DXCLOCK 1 "2026-12-21" "dxclock 0.0.2" "User Commands"
 .SH NAME
 dxclock \- terminal world clock, day/night map and amateur satellite tracker
 .SH SYNOPSIS
@@ -38,7 +38,8 @@ instead of fetching them.
 .BI \-c " LABEL" = ZONE
 Add a clock for the time zone
 .IR ZONE .
-May be repeated; the first use replaces the default list.
+May be repeated; the first use replaces the default or saved row for this run,
+and edits are then not saved.
 .TP
 .B \-a
 Draw tracks with plain dots, for fonts without braille.
@@ -63,14 +64,39 @@ Show help and exit.
 Show the version and exit.
 .SH KEYS
 .TP
-.BR n ", " Tab
+.BR n ", " Tab ", " Right ", " Down
 Select the next farther satellite.
 .TP
-.B p
+.BR p ", " Left ", " Up
 Select the next nearer satellite.
+.TP
+.B Enter
+Open a panel with everything known about the selected satellite: position,
+look angles, coming passes, transmitters, Doppler and orbit.
+.B PgUp
+and
+.B PgDn
+scroll it;
+.B Esc
+or
+.B Backspace
+closes it.
 .TP
 .B c
 Jump to the closest satellite.
+.TP
+.B /
+Search by name. The match is selected as you type;
+.B Tab
+moves to the next match,
+.B Enter
+keeps it and
+.B Esc
+cancels.
+.TP
+.B e
+Edit the clock row (see
+.BR "CLOCK EDITOR" ).
 .TP
 .B t
 Toggle tracks for all satellites.
@@ -85,16 +111,56 @@ Speed up or slow down time.
 Return to the present.
 .TP
 .B f
-Fetch fresh elements.
+Fetch fresh elements and frequencies.
 .TP
 .B q
 Quit.
+.SH CLOCK EDITOR
+.B e
+highlights the middle clock.
+.B Left
+and
+.B Right
+choose a clock,
+.B Enter
+opens the city list, and
+.BR q ,
+.B Esc
+or
+.B Backspace
+leave the editor.
+.PP
+The list is in time order, from furthest behind UTC to furthest ahead,
+with +1 or \-1 marking another date.
+Type to search by city, country or zone, move with the arrow and
+paging keys, and press
+.B Enter
+to choose.
+.B Esc
+(or
+.B Backspace
+with an empty search box) goes back.
+Each choice is saved at once.
 .SH FILES
+.TP
+.I ~/.config/dxclock/clocks
+The saved clock row, one
+.IB Label = Area/City
+line per clock.
+Delete it to restore the default.
+.I XDG_CONFIG_HOME
+is honoured.
 .TP
 .I ~/.cache/dxclock/amsat.tle
 Cached elements from AMSAT, refreshed every 12 hours.
+.TP
+.I ~/.cache/dxclock/satnogs.json
+Cached frequencies from SatNOGS DB (CC BY-SA 4.0), refreshed weekly.
+.PP
 .I XDG_CACHE_HOME
 is honoured.
+.PP
+Frequencies are as published, without Doppler correction.
 .SH BUGS
 Objects with periods of 225 minutes or more use a simplified J2 orbit instead
 of SDP4: good enough for the map, not for pointing an antenna.

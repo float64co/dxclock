@@ -15,10 +15,11 @@ typedef struct {
     double t4cof, t5cof, xlcof, aycof, delmo, sinmao, d2, d3, d4;
 } Sat;
 
-/* Parse one TLE (two element lines). Returns 0 on success. */
+/* sat_parse reads one element set; 0 on success. */
 int sat_parse(Sat *s, const char *name, const char *l1, const char *l2);
 
-/* Position in km (TEME) at tsince minutes from epoch. Returns 0 on success. */
+/* sat_propagate gives the TEME position in km, tsince minutes after the
+ * element epoch; 0 on success. */
 int sat_propagate(const Sat *s, double tsince, double r[3]);
 
 #endif

@@ -1,2 +1,3 @@
 dxclock
 tests/test_sgp4
+tests/test_freq

@@ -16,8 +16,14 @@
 #define J3 (-0.00000253881)
 #define J4 (-0.00000165597)
 
+/* xke returns the square root of the Earth's gravitational parameter in
+ * SGP4's units of Earth radii and minutes.
+ */
 static double xke(void) { return 60.0 / sqrt(RE * RE * RE / MU); }
 
+/* field reads the number in the fixed-width column of an element line
+ * starting at col.
+ */
 static double field(const char *line, int col, int len)
 {
     char buf[24];
@@ -26,7 +32,9 @@ static double field(const char *line, int col, int len)
     return atof(buf);
 }
 
-/* "-11606-4" means -0.11606e-4 */
+/* expfield reads the TLE's compact exponent notation, with its implied
+ * decimal point: "-11606-4" means -0.11606e-4.
+ */
 static double expfield(const char *p)
 {
     char buf[16];
@@ -34,6 +42,9 @@ static double expfield(const char *p)
     return atof(buf);
 }
 
+/* checksum_ok verifies an element line's length and its final digit: the sum
+ * of all digits, counting each minus sign as 1, modulo 10.
+ */
 static int checksum_ok(const char *l)
 {
     int sum = 0;
@@ -48,13 +59,33 @@ static int checksum_ok(const char *l)
     return l[68] - '0' == sum % 10;
 }
 
-/* unix time of Jan 1 00:00 UTC */
+/* catalog_number reads the five-character catalog number. Numbers above 99999
+ * use the Alpha-5 form, where a leading letter stands for 10 to 33 (I and O
+ * are skipped).
+ */
+static int catalog_number(const char *p)
+{
+    int head = 0;
+    if (p[0] >= 'A' && p[0] <= 'Z')
+        head = 10 + p[0] - 'A' - (p[0] > 'I') - (p[0] > 'O');
+    else if (p[0] >= '0' && p[0] <= '9')
+        head = p[0] - '0';
+    return head * 10000 + (int)field(p, 1, 4);
+}
+
+/* year_start returns the Unix time of 1 January of year y, 00:00 UTC. */
 static double year_start(int y)
 {
     long days = 365L * (y - 1970) + (y - 1969) / 4 - (y - 1901) / 100 + (y - 1601) / 400;
     return days * 86400.0;
 }
 
+/* sat_init derives everything sat_propagate needs that does not depend on
+ * time: the secular rates caused by the Earth's oblateness and the
+ * atmospheric drag coefficients.
+ *
+ * The names follow Vallado's published code, to make comparison with it easy.
+ */
 static void sat_init(Sat *s)
 {
     double ke = xke(), j3oj2 = J3 / J2;
@@ -143,6 +174,9 @@ static void sat_init(Sat *s)
     }
 }
 
+/* sat_parse fills s from a name line and the two lines of an element set. It
+ * returns -1 if either line is damaged or the orbit is impossible.
+ */
 int sat_parse(Sat *s, const char *name, const char *l1, const char *l2)
 {
     if (l1[0] != '1' || l2[0] != '2' || !checksum_ok(l1) || !checksum_ok(l2))
@@ -159,7 +193,7 @@ int sat_parse(Sat *s, const char *name, const char *l1, const char *l2)
     int yy = (int)field(l1, 18, 2);
     int year = yy < 57 ? 2000 + yy : 1900 + yy;
     s->epoch = year_start(year) + (field(l1, 20, 12) - 1) * 86400.0;
-    s->catnum = (int)field(l1, 2, 5);
+    s->catnum = catalog_number(l1 + 2);
     s->bstar = expfield(l1 + 53);
 
     double rad = PI / 180;
@@ -175,6 +209,14 @@ int sat_parse(Sat *s, const char *name, const char *l1, const char *l2)
     return 0;
 }
 
+/* sat_propagate computes the position of s, tsince minutes after its epoch,
+ * in kilometres in the TEME inertial frame. It returns -1 if the orbit has
+ * decayed or the elements no longer make sense at that time.
+ *
+ * It applies the secular effects of oblateness and drag, then the long-period
+ * terms, solves Kepler's equation and adds the short-period terms. Deep-space
+ * objects get only the secular J2 motion.
+ */
 int sat_propagate(const Sat *s, double t, double r[3])
 {
     double xmdf = s->ma + s->mdot * t;

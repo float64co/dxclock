@@ -20,17 +20,27 @@ favour of Brasilia; London is highlighted as the UTC reference.
 
 | key     | action                          |
 |---------|---------------------------------|
-| `n` `p` | step to the next farther / nearer satellite |
+| `→` `↓` `n`, `←` `↑` `p` | step to the next farther / nearer satellite |
+| Enter   | details panel (Esc or Backspace closes) |
 | `c`     | jump to the closest one |
+| `/`     | search by name (Tab next, Esc cancel) |
+| `e`     | edit the clock row              |
 | `t`     | tracks for all satellites       |
 | `l`     | labels                          |
 | `]` `[` | time warp faster / slower       |
 | `0`     | back to the present             |
-| `f`     | fetch fresh elements            |
+| `f`     | fetch fresh data                |
 | `q`     | quit                            |
 
 Satellites are ordered by distance over the ground from your position. The
 order holds while you step through it and is retaken after 30 seconds idle.
+
+## Editing the clocks
+
+Press `e`, pick a clock with the left and right arrows and press Enter. Search
+by city, country or time zone, then Enter to choose. `q`, Esc or Backspace
+leave the editor. The row is saved in `~/.config/dxclock/clocks`; delete that
+file to get the default back.
 
 ## Map
 
@@ -44,6 +54,12 @@ refreshed every 12 hours. Coastlines are from Natural Earth (public domain).
 
 Objects with periods of 225 minutes or more use a simplified J2 orbit instead
 of SDP4: fine for the map, not for pointing an antenna.
+
+## Frequencies
+
+Uplink, downlink and CTCSS tone (`PL`) come from [SatNOGS DB](https://db.satnogs.org/)
+(CC BY-SA 4.0), a community database, cached and refreshed weekly. One link is
+shown per satellite, without Doppler correction. Check before you transmit.
 
 ## License
 

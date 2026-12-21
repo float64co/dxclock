@@ -10,6 +10,7 @@
 static struct termios saved;
 static int raw;
 
+/* screen_free releases the cell buffers. */
 void screen_free(Screen *s)
 {
     free(s->cur);
@@ -17,6 +18,10 @@ void screen_free(Screen *s)
     s->cur = s->old = NULL;
 }
 
+/* screen_resize allocates blank buffers for a w by h screen, discarding the
+ * old contents. It returns -1 if out of memory. The caller should clear the
+ * terminal, since blank cells are not redrawn.
+ */
 int screen_resize(Screen *s, int w, int h)
 {
     screen_free(s);
@@ -27,23 +32,57 @@ int screen_resize(Screen *s, int w, int h)
     return s->cur && s->old ? 0 : -1;
 }
 
+/* screen_put sets one cell. Positions off the screen are ignored. */
 void screen_put(Screen *s, int x, int y, uint32_t ch, uint32_t fg, uint32_t bg)
 {
     if (x >= 0 && y >= 0 && x < s->w && y < s->h)
         s->cur[y * s->w + x] = (Cell){ch, fg, bg};
 }
 
+/* screen_fill_row sets every cell of row y to the character ch. */
+void screen_fill_row(Screen *s, int y, uint32_t ch, uint32_t fg, uint32_t bg)
+{
+    for (int x = 0; x < s->w; x++)
+        screen_put(s, x, y, ch, fg, bg);
+}
+
+/* next_char decodes the UTF-8 character at *str and advances past it.
+ * Anything that cannot be shown safely, including control codes, becomes '?',
+ * so that text from outside cannot smuggle escape sequences to the terminal.
+ */
+static uint32_t next_char(const char **str)
+{
+    const unsigned char *p = (const unsigned char *)*str;
+    int extra = p[0] >= 0xf0 ? 3 : p[0] >= 0xe0 ? 2 : p[0] >= 0xc0 ? 1 : 0;
+    uint32_t c = extra ? p[0] & (0x3f >> extra) : p[0];
+    int i = 1;
+    for (; i <= extra && (p[i] & 0xc0) == 0x80; i++)
+        c = c << 6 | (p[i] & 0x3f);
+    *str += i;
+    /* bad UTF-8, control codes, and anything utf8() cannot write */
+    if (i <= extra || (!extra && c >= 0x80) || c < 0x20 ||
+        (c >= 0x7f && c < 0xa0) || c > 0xffff)
+        return '?';
+    return c;
+}
+
+/* screen_text writes a UTF-8 string starting at (x, y), clipped to the
+ * screen, one cell per character (double-width characters are not supported).
+ * A negative bg keeps the colour already under the text.
+ */
 void screen_text(Screen *s, int x, int y, const char *str, uint32_t fg, long bg)
 {
-    for (; *str; str++, x++) {
+    for (; *str; x++) {
+        uint32_t ch = next_char(&str);
         if (x < 0 || y < 0 || x >= s->w || y >= s->h)
             continue;
         Cell *c = &s->cur[y * s->w + x];
         uint32_t under = c->ch == 0x2580 ? c->fg : c->bg; /* half block */
-        *c = (Cell){(unsigned char)*str, fg, bg < 0 ? under : (uint32_t)bg};
+        *c = (Cell){ch, fg, bg < 0 ? under : (uint32_t)bg};
     }
 }
 
+/* utf8 writes the code point c, which must be below 0x10000, to stdout. */
 static void utf8(uint32_t c)
 {
     if (c < 0x80) {
@@ -58,7 +97,9 @@ static void utf8(uint32_t c)
     }
 }
 
-/* nearest entry in the xterm 6x6x6 cube or grey ramp */
+/* to256 returns the nearest xterm 256-colour index to an 0xRRGGBB colour,
+ * choosing between the 6x6x6 colour cube and the grey ramp.
+ */
 static int to256(uint32_t c)
 {
     int r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
@@ -77,6 +118,9 @@ static int to256(uint32_t c)
     return grey < cube ? 232 + gi : idx;
 }
 
+/* color writes the escape sequence selecting colour c. A layer of 38 sets the
+ * foreground and 48 the background.
+ */
 static void color(const Screen *s, int layer, uint32_t c)
 {
     if (s->color256)
@@ -85,6 +129,9 @@ static void color(const Screen *s, int layer, uint32_t c)
         printf("\033[%d;2;%u;%u;%um", layer, c >> 16 & 255, c >> 8 & 255, c & 255);
 }
 
+/* emit writes one cell, sending colour changes only when they differ from *fg
+ * and *bg, which it updates.
+ */
 static void emit(const Screen *s, const Cell *c, long *fg, long *bg)
 {
     if ((long)c->fg != *fg)
@@ -94,6 +141,9 @@ static void emit(const Screen *s, const Cell *c, long *fg, long *bg)
     utf8(c->ch ? c->ch : ' ');
 }
 
+/* screen_flush sends the terminal only the cells changed since the last
+ * flush, which avoids flicker and keeps output small.
+ */
 void screen_flush(Screen *s)
 {
     long fg = -1, bg = -1;
@@ -114,6 +164,9 @@ void screen_flush(Screen *s)
     fflush(stdout);
 }
 
+/* screen_dump writes the whole frame as lines of text, without cursor
+ * movement, for -1.
+ */
 void screen_dump(Screen *s)
 {
     for (int y = 0; y < s->h; y++) {
@@ -124,6 +177,9 @@ void screen_dump(Screen *s)
     }
 }
 
+/* term_init puts the terminal into unbuffered, silent input and switches to
+ * the alternate screen with the cursor hidden and line wrap off.
+ */
 void term_init(void)
 {
     if (tcgetattr(STDIN_FILENO, &saved))
@@ -137,6 +193,7 @@ void term_init(void)
     fputs("\033[?1049h\033[?25l\033[?7l\033[2J", stdout);
 }
 
+/* term_restore undoes term_init. It is safe to call more than once. */
 void term_restore(void)
 {
     if (!raw)
@@ -147,6 +204,52 @@ void term_restore(void)
     tcsetattr(STDIN_FILENO, TCSANOW, &saved);
 }
 
+/* term_key returns the key starting at buf[*pos] and advances *pos past it.
+ * Plain keys are their byte value. Arrow and paging keys arrive as ESC
+ * sequences and become KEY_ values; an ESC on its own is KEY_ESC. Sequences
+ * we do not use are swallowed whole and give KEY_NONE, so that their letters
+ * are not taken for commands.
+ */
+int term_key(const char *buf, int len, int *pos)
+{
+    int i = (*pos)++;
+    if (buf[i] != 27)
+        return (unsigned char)buf[i];
+    if (*pos >= len || buf[*pos] == 27)
+        return KEY_ESC;
+    if (buf[*pos] != '[' && buf[*pos] != 'O') {
+        ++*pos; /* Alt with another key */
+        return KEY_NONE;
+    }
+    int number = 0, extra = 0;
+    for (++*pos; *pos < len; ++*pos) {
+        char c = buf[*pos];
+        if (c >= '0' && c <= '9')
+            number = extra ? number : number * 10 + c - '0';
+        else if (c == ';')
+            extra = 1;
+        else if (c != '[') /* the Linux console sends ESC [ [ A for F1 */
+            break;
+    }
+    if (*pos >= len)
+        return KEY_NONE;
+    switch (buf[(*pos)++]) {
+    case 'A': return KEY_UP;
+    case 'B': return KEY_DOWN;
+    case 'C': return KEY_RIGHT;
+    case 'D': return KEY_LEFT;
+    case 'H': return KEY_HOME;
+    case 'F': return KEY_END;
+    case '~':
+        return number == 1 || number == 7 ? KEY_HOME
+             : number == 4 || number == 8 ? KEY_END
+             : number == 5 ? KEY_PAGE_UP
+             : number == 6 ? KEY_PAGE_DOWN : KEY_NONE;
+    }
+    return KEY_NONE;
+}
+
+/* term_size reports the terminal size, or 80x24 if it cannot be found. */
 void term_size(int *w, int *h)
 {
     struct winsize ws;

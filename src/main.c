@@ -1,6 +1,16 @@
-/* dxclock: world clock, day/night map and amateur satellite tracker. */
+/* dxclock: world clock, day/night map and amateur satellite tracker.
+ *
+ * Copyright (c) 2026 Luke Brooks
+ * SPDX-License-Identifier: MIT
+ *
+ * Released under the MIT License; see the LICENSE file for the full text.
+ */
+#include "clocks.h"
+#include "fetch.h"
+#include "freq.h"
 #include "geo.h"
 #include "land.h"
+#include "panel.h"
 #include "screen.h"
 
 #include <ctype.h>
@@ -12,32 +22,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "0.0.1"
+#define VERSION "0.0.2"
 #define TLE_URL "https://www.amsat.org/tle/current/nasabare.txt"
 #define MAX_SATS 256
-#define MAX_CITIES 16
-#define REFRESH_SEC (12 * 3600)
+#define FREQ_URL "https://db.satnogs.org/api/transmitters/?format=json"
+#define STATUS_SEC 10.0     /* how long a fetch result stays on screen */
 #define PANEL_ROWS 4        /* satellite info, rule, city names, times */
-#define BAR_BG 0x0b1018
-
-typedef struct {
-    const char *label, *tz;
-} City;
-
-static City cities[MAX_CITIES] = {
-    {"Honolulu", "Pacific/Honolulu"},   {"Los Angeles", "America/Los_Angeles"},
-    {"Chicago", "America/Chicago"},     {"New York", "America/New_York"},
-    {"UTC", "UTC"},                     {"London", "Europe/London"},
-    {"Berlin", "Europe/Berlin"},        {"Delhi", "Asia/Kolkata"},
-    {"Tokyo", "Asia/Tokyo"},            {"Sydney", "Australia/Sydney"},
-};
-static int ncities = 10, custom_cities;
 
 /* labelled on the map even when not selected */
 static const char *favorites[] = {"ISS", "SO-50", "AO-91", "RS-44", "AO-07", "PO-101"};
@@ -47,19 +41,31 @@ static int nsats, sel = -1;
 static int show_tracks, show_labels = 1;
 static int braille = 1;
 static double qth_lat = 53.4808, qth_lon = -2.2426; /* Manchester, UK */
-static char tle_path[512];
 static const char *filter;
-static volatile sig_atomic_t quit, resized;
+static volatile sig_atomic_t quit, resized, suspend;
 
 /* cached pass prediction for the selected satellite */
 static struct {
-    int sat, ok;
+    int sat, result; /* what next_pass() returned */
     double computed, aos, los, maxel;
 } pass = {.sat = -1};
 
+/* on_quit handles SIGINT, SIGTERM and SIGHUP. It only sets a flag, so that
+ * the main loop can restore the terminal from ordinary code.
+ */
 static void on_quit(int sig) { (void)sig; quit = 1; }
+
+/* on_resize handles SIGWINCH by asking the main loop to reallocate the
+ * screen.
+ */
 static void on_resize(int sig) { (void)sig; resized = 1; }
 
+/* on_suspend handles SIGTSTP (Ctrl-Z). The main loop restores the terminal
+ * before actually stopping.
+ */
+static void on_suspend(int sig) { (void)sig; suspend = 1; }
+
+/* now returns the wall clock as Unix time in seconds, with a fraction. */
 static double now(void)
 {
     struct timeval tv;
@@ -80,8 +86,17 @@ static Ranked order[MAX_SATS];
 static int ranked;          /* entries in order[], 0 when stale */
 static double ranked_used;  /* wall clock of the last step */
 
+/* elements come first: they are what the display cannot do without */
+static Feed feeds[2];
+#define ELEMENTS (&feeds[0])
+#define FREQS (&feeds[1])
+
 /* ---- element sets ---------------------------------------------------- */
 
+/* wanted reports whether a satellite passes the -s filter: a comma-separated
+ * list of name prefixes, compared without regard to case. With no filter,
+ * every satellite is wanted.
+ */
 static int wanted(const char *name)
 {
     if (!filter)
@@ -94,6 +109,19 @@ static int wanted(const char *name)
     return 0;
 }
 
+/* load_tles replaces the satellite list with the elements in the file at
+ * path, which holds name lines each followed by the two element lines.
+ * Entries that fail to parse are skipped.
+ *
+ * It returns -1 and leaves the current list alone if the file cannot be read
+ * or holds no valid element set at all, so a truncated or bogus download
+ * never wipes good data. A valid file in which nothing matches -s is a
+ * success that leaves an empty list.
+ *
+ * The selected satellite stays selected across a reload, matched by catalog
+ * number. If it has gone, sel becomes -1 and the next frame picks the closest
+ * one.
+ */
 static int load_tles(const char *path)
 {
     static Sat fresh[MAX_SATS];
@@ -101,20 +129,23 @@ static int load_tles(const char *path)
     if (!f)
         return -1;
     char line[3][128] = {"", "", ""};
-    int n = 0;
+    int n = 0, parsed = 0;
     while (n < MAX_SATS && fgets(line[2], sizeof line[2], f)) {
         line[2][strcspn(line[2], "\r\n")] = 0;
         if (line[1][0] == '1' && line[2][0] == '2' &&
-            !sat_parse(&fresh[n], line[0], line[1], line[2]) && wanted(fresh[n].name))
-            n++;
+            !sat_parse(&fresh[n], line[0], line[1], line[2])) {
+            parsed++;
+            if (wanted(fresh[n].name))
+                n++;
+        }
         memcpy(line[0], line[1], sizeof line[0]);
         memcpy(line[1], line[2], sizeof line[1]);
     }
     fclose(f);
-    if (!n)
+    if (!parsed)
         return -1;
 
-    int keep = sel >= 0 ? sats[sel].catnum : 0;
+    int keep = sel >= 0 ? sats[sel].catnum : -1;
     memcpy(sats, fresh, n * sizeof *fresh);
     nsats = n;
     sel = -1;
@@ -126,58 +157,22 @@ static int load_tles(const char *path)
     return 0;
 }
 
-static void cache_path(void)
+/* init_feeds describes the two downloads: elements twice a day and
+ * frequencies, which change slowly and are much larger, once a week.
+ */
+static void init_feeds(void)
 {
-    const char *x = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
-    char dir[480];
-    if (x && *x)
-        snprintf(dir, sizeof dir, "%s", x);
-    else
-        snprintf(dir, sizeof dir, "%s/.cache", home ? home : ".");
-    mkdir(dir, 0755);
-    strncat(dir, "/dxclock", sizeof dir - strlen(dir) - 1);
-    mkdir(dir, 0755);
-    snprintf(tle_path, sizeof tle_path, "%s/amsat.tle", dir);
-}
-
-static pid_t fetch_pid;
-
-static void fetch_start(void)
-{
-    if (fetch_pid > 0)
-        return;
-    char tmp[540];
-    snprintf(tmp, sizeof tmp, "%s.new", tle_path);
-    fflush(stdout);
-    fetch_pid = fork();
-    if (fetch_pid == 0) {
-        if (!freopen("/dev/null", "w", stderr))
-            _exit(127);
-        execlp("curl", "curl", "-sSfL", "--max-time", "30", "-o", tmp, TLE_URL,
-               (char *)NULL);
-        _exit(127);
-    }
-}
-
-/* returns 1 when a fetch has just finished, setting *ok */
-static int fetch_poll(int block, int *ok)
-{
-    int status;
-    if (fetch_pid <= 0 || waitpid(fetch_pid, &status, block ? 0 : WNOHANG) != fetch_pid)
-        return 0;
-    fetch_pid = 0;
-    char tmp[540];
-    snprintf(tmp, sizeof tmp, "%s.new", tle_path);
-    /* only replace the cache with something that parses */
-    *ok = WIFEXITED(status) && !WEXITSTATUS(status) && !load_tles(tmp) &&
-          !rename(tmp, tle_path);
-    if (!*ok)
-        unlink(tmp);
-    return 1;
+    *ELEMENTS = (Feed){.url = TLE_URL, .file = "amsat.tle",
+                       .max_age = 12 * 3600, .load = load_tles};
+    *FREQS = (Feed){.url = FREQ_URL, .file = "satnogs.json",
+                    .max_age = 7 * 86400, .load = freq_load};
 }
 
 /* ---- nearest first --------------------------------------------------- */
 
+/* ground_km returns the great-circle distance from the observer to the point
+ * at lat, lon, in kilometres.
+ */
 static double ground_km(double lat, double lon)
 {
     double c = sin(lat * DEG) * sin(qth_lat * DEG) +
@@ -185,12 +180,17 @@ static double ground_km(double lat, double lon)
     return EARTH_R * acos(c > 1 ? 1 : c < -1 ? -1 : c);
 }
 
+/* by_distance is the qsort comparison for Ranked entries, nearest first. */
 static int by_distance(const void *a, const void *b)
 {
     double x = ((const Ranked *)a)->km, y = ((const Ranked *)b)->km;
     return (x > y) - (x < y);
 }
 
+/* rank takes a new snapshot of all satellites ordered by the distance from
+ * the observer to the ground point under each at time t. Satellites with no
+ * computable position sort last.
+ */
 static void rank(double t)
 {
     Pos p;
@@ -202,6 +202,9 @@ static void rank(double t)
     ranked = nsats;
 }
 
+/* rank_of returns the place of satellite index sat in the snapshot, counting
+ * from 0, or 0 if it is not there.
+ */
 static int rank_of(int sat)
 {
     for (int i = 0; i < ranked; i++)
@@ -210,20 +213,106 @@ static int rank_of(int sat)
     return 0;
 }
 
-/* dir +1 is farther, -1 nearer, 0 jumps to the closest */
+/* refresh_rank retakes the snapshot if there is none, or if the user has not
+ * stepped through it for RANK_HOLD seconds. This keeps the rank on screen
+ * honest while leaving the order still during browsing.
+ */
+static void refresh_rank(double t)
+{
+    if (!ranked || now() - ranked_used > RANK_HOLD)
+        rank(t);
+}
+
+/* step_selection moves the selection through the nearest-first order. A dir
+ * of +1 selects the next farther satellite, -1 the next nearer, wrapping at
+ * either end, and 0 jumps to the closest.
+ *
+ * Ordering by live distance on every key press would not work: satellites
+ * overtake one another, so stepping could skip some and revisit others. Hence
+ * the snapshot.
+ */
 static void step_selection(double t, int dir)
 {
     if (!nsats)
         return;
-    double real = now();
-    if (!ranked || !dir || real - ranked_used > RANK_HOLD)
+    if (!dir)
         rank(t);
-    ranked_used = real;
+    else
+        refresh_rank(t);
+    ranked_used = now();
     sel = order[dir ? (rank_of(sel) + dir + ranked) % ranked : 0].idx;
+}
+
+/* ---- search ---------------------------------------------------------- */
+
+static struct {
+    int active, found, skip;  /* skip: matches passed over with Tab */
+    int before;               /* catalog number selected before the search */
+    char text[24];
+} search;
+
+/* search_update selects the best match for the text typed so far. Names that
+ * start with it come before names that merely contain it, and within each
+ * group the closest comes first. With no match the selection stays put.
+ */
+static void search_update(double t)
+{
+    char want[24], name[32];
+    int hits[MAX_SATS], n = 0;
+    squash(want, sizeof want, search.text);
+    search.found = 0;
+    if (!*want || !nsats)
+        return;
+    refresh_rank(t);
+    for (int prefix = 1; prefix >= 0; prefix--)
+        for (int i = 0; i < ranked; i++) {
+            squash(name, sizeof name, sats[order[i].idx].name);
+            const char *at = strstr(name, want);
+            if (at && (at == name) == prefix)
+                hits[n++] = order[i].idx;
+        }
+    if (n) {
+        sel = hits[search.skip % n];
+        search.found = 1;
+        ranked_used = now();
+    }
+}
+
+/* search_key handles a key while the search prompt is open: Enter keeps the
+ * selection, Esc goes back to the satellite selected before, Tab moves to the
+ * next match and Backspace edits.
+ */
+static void search_key(int key, double t)
+{
+    size_t len = strlen(search.text);
+    if (key == '\r' || key == '\n') {
+        search.active = 0;
+        return;
+    }
+    if (key == '\033') {
+        search.active = 0;
+        for (int i = 0; i < nsats; i++)
+            if (sats[i].catnum == search.before)
+                sel = i;
+        return;
+    }
+    if (key == '\t') {
+        search.skip++;
+    } else if (key == 127 || key == '\b') {
+        if (len)
+            search.text[len - 1] = 0;
+        search.skip = 0;
+    } else if (key >= ' ' && key <= '~' && len + 1 < sizeof search.text) {
+        search.text[len] = (char)key;
+        search.text[len + 1] = 0;
+        search.skip = 0;
+    }
+    search_update(t);
 }
 
 /* ---- map ------------------------------------------------------------- */
 
+/* mix blends two 0xRRGGBB colours; t runs from 0 (all a) to 1 (all b). */
 static uint32_t mix(uint32_t a, uint32_t b, double t)
 {
     uint32_t out = 0;
@@ -234,6 +323,10 @@ static uint32_t mix(uint32_t a, uint32_t b, double t)
     return out;
 }
 
+/* land_fraction returns how much of pixel (x, y) in a w by h map is land,
+ * from 0 to 1. It takes 3x3 samples of the land bitmap, which smooths the
+ * coastlines.
+ */
 static double land_fraction(double x, double y, double w, double h)
 {
     int hits = 0;
@@ -247,7 +340,14 @@ static double land_fraction(double x, double y, double w, double h)
     return hits / 9.0;
 }
 
-/* colour of the map at pixel (x, y) of a w by h equirectangular image */
+/* map_color returns the colour of pixel (x, y) in a w by h equirectangular
+ * map, given the subsolar point at slat, slon. Set low for the 256-colour
+ * palette.
+ *
+ * The sun's elevation at the pixel decides between the day and night colours,
+ * blending across twilight, and adds a warm tint along the grey line, where
+ * HF propagation is often enhanced.
+ */
 static uint32_t map_color(int x, int y, int w, int h, double slat, double slon,
                           int low)
 {
@@ -267,6 +367,10 @@ static uint32_t map_color(int x, int y, int w, int h, double slat, double slon,
     return grey > 0 ? mix(c, 0xc0703c, grey * 0.35) : c;
 }
 
+/* to_cell converts a latitude and longitude to a position on a w by h grid
+ * covering the whole world, clamped to the grid. The grid may be of character
+ * cells or of braille dots.
+ */
 static void to_cell(double lat, double lon, int w, int h, int *x, int *y)
 {
     *x = (int)((wrap180(lon) + 180) / 360 * w);
@@ -275,7 +379,14 @@ static void to_cell(double lat, double lon, int w, int h, int *x, int *y)
     *y = *y < 0 ? 0 : *y >= h ? h - 1 : *y;
 }
 
-/* plot one braille dot; the grid is 2x4 dots per cell */
+/* dot plots one point of a track or footprint in colour fg on the top maph
+ * rows of the screen.
+ *
+ * Braille characters give 2x4 dots per cell, and further dots in a cell are
+ * combined with those already there. A cell has only one foreground colour,
+ * so the last dot wins, and the two map pixels underneath are averaged into
+ * the background. Without braille, a middle dot fills the whole cell.
+ */
 static void dot(Screen *s, int maph, double lat, double lon, uint32_t fg)
 {
     static const int bits[4][2] = {{0x01, 0x08}, {0x02, 0x10}, {0x04, 0x20}, {0x40, 0x80}};
@@ -299,6 +410,10 @@ static void dot(Screen *s, int maph, double lat, double lon, uint32_t fg)
     c->fg = fg;
 }
 
+/* track draws the ground track of sat around time t. The selected satellite
+ * gets a quarter orbit of past track in grey and a full orbit ahead in
+ * yellow; the others get a quarter orbit ahead.
+ */
 static void track(Screen *s, int maph, const Sat *sat, double t, int selected)
 {
     double period = 2 * PI / sat->n * 60;
@@ -312,7 +427,10 @@ static void track(Screen *s, int maph, const Sat *sat, double t, int selected)
                 !selected ? 0xb0a060 : d < 0 ? 0x8a8a8a : 0xffe14d);
 }
 
-/* circle on the ground from which the satellite is above the horizon */
+/* footprint draws the circle on the ground inside which the satellite at p is
+ * above the horizon. Two stations within it can, in principle, work each
+ * other through the satellite.
+ */
 static void footprint(Screen *s, int maph, const Pos *p)
 {
     double rho = acos(EARTH_R / (EARTH_R + p->alt));
@@ -326,6 +444,9 @@ static void footprint(Screen *s, int maph, const Pos *p)
     }
 }
 
+/* is_favorite reports whether a satellite is one of those labelled on the map
+ * even when not selected.
+ */
 static int is_favorite(const char *name)
 {
     for (size_t i = 0; i < sizeof favorites / sizeof *favorites; i++)
@@ -334,7 +455,10 @@ static int is_favorite(const char *name)
     return 0;
 }
 
-/* place a label beside a marker unless it would cover another one */
+/* label writes a name beside the marker at (x, y), to the right if it fits
+ * and otherwise to the left. used marks the cells already holding markers or
+ * text; the label is dropped if it would cover one, unless force is set.
+ */
 static void label(Screen *s, int maph, char *used, int x, int y,
                   const char *text, uint32_t fg, int force)
 {
@@ -351,6 +475,11 @@ static void label(Screen *s, int maph, char *used, int x, int y,
     screen_text(s, lx, y, text, fg, -1);
 }
 
+/* draw_map paints the top maph rows: the day and night map, then tracks, then
+ * markers and labels. Each cell is a half block, giving two map pixels per
+ * character cell. Later layers cover earlier ones, so the selected satellite
+ * is always visible.
+ */
 static void draw_map(Screen *s, int maph, double t)
 {
     double slat, slon;
@@ -409,12 +538,9 @@ static void draw_map(Screen *s, int maph, double t)
 
 /* ---- panel ----------------------------------------------------------- */
 
-static void fill_row(Screen *s, int y, uint32_t ch, uint32_t fg)
-{
-    for (int x = 0; x < s->w; x++)
-        screen_put(s, x, y, ch, fg, BAR_BG);
-}
-
+/* duration formats a number of seconds as "2h05m" or "4m09s" into out.
+ * Negative values count as zero.
+ */
 static void duration(char *out, size_t n, double sec)
 {
     int v = sec < 0 ? 0 : (int)sec;
@@ -424,17 +550,42 @@ static void duration(char *out, size_t n, double sec)
         snprintf(out, n, "%dm%02ds", v / 60, v % 60);
 }
 
+/* draw_info writes the line under the map about the selected satellite: its
+ * position and altitude, its rank, distance and direction from the observer,
+ * and its current or next pass.
+ *
+ * The right-hand end shows the status message, or a warning while the clock
+ * is warped or offset from the present.
+ *
+ * Pass prediction is costly, so the result is cached until the pass ends or
+ * another satellite is selected. During a pass, max is the highest elevation
+ * from the time of the prediction onwards.
+ */
 static void draw_info(Screen *s, int y, double t, double speed, const char *status)
 {
     char line[512];
     int n = 0;
-    fill_row(s, y, ' ', 0);
+    screen_fill_row(s, y, ' ', 0, BAR_BG);
     Pos p;
+    if (search.active) {
+        snprintf(line, sizeof line, " /%s_  %s%s   (Enter keep, Tab next, Esc cancel)",
+                 search.text, search.found && sel >= 0 ? sats[sel].name : "",
+                 !search.found && *search.text ? "no match" : "");
+        screen_text(s, 0, y, line, 0xffffff, BAR_BG);
+        return;
+    }
     if (sel >= 0 && !sat_position(&sats[sel], t, &p)) {
         const Sat *sat = &sats[sel];
-        n = snprintf(line, sizeof line, " %s  %.1f%c %.1f%c  %.0f km", sat->name,
-                     fabs(p.lat), p.lat < 0 ? 'S' : 'N',
-                     fabs(p.lon), p.lon < 0 ? 'W' : 'E', p.alt);
+        char where[64], radio[80] = "";
+        const Freq *f = freq_find(sat->catnum);
+        if (f)
+            freq_format(f, radio, sizeof radio);
+        snprintf(where, sizeof where, "  %.1f%c %.1f%c  %.0f km",
+                 fabs(p.lat), p.lat < 0 ? 'S' : 'N',
+                 fabs(p.lon), p.lon < 0 ? 'W' : 'E', p.alt);
+        n = snprintf(line, sizeof line, " %s%s%s", sat->name,
+                     *radio ? "  " : "", radio);
+        int head = n; /* where the position goes, if it fits */
         double age = (t - sat->epoch) / 86400;
         double az, el, rg;
         look_angle(&p, qth_lat, qth_lon, &az, &el, &rg);
@@ -442,27 +593,36 @@ static void draw_info(Screen *s, int y, double t, double speed, const char *stat
             n += snprintf(line + n, sizeof line - n, "  #%d/%d", rank_of(sel) + 1, ranked);
         n += snprintf(line + n, sizeof line - n, "  %.0f km away  az %.0f el %.0f",
                       ground_km(p.lat, p.lon), az, el);
-        if (pass.sat != sel || t < pass.computed || (pass.ok && t > pass.los) ||
-            (!pass.ok && t > pass.computed + 3600)) {
+        if (pass.sat != sel || t < pass.computed || (!pass.result && t > pass.los) ||
+            (pass.result && t > pass.computed + 3600)) {
             pass.sat = sel;
             pass.computed = t;
-            pass.ok = !next_pass(sat, t, qth_lat, qth_lon,
+            pass.result = next_pass(sat, t, qth_lat, qth_lon,
                                  &pass.aos, &pass.los, &pass.maxel);
         }
         char d[32];
-        if (pass.ok) {
+        if (!pass.result) {
             int up = t >= pass.aos;
             duration(d, sizeof d, (up ? pass.los : pass.aos) - t);
             n += snprintf(line + n, sizeof line - n, "  %s %s max %.0f",
                           up ? "LOS in" : "AOS in", d, pass.maxel);
         } else {
-            n += snprintf(line + n, sizeof line - n, "  no pass in 48h");
+            n += snprintf(line + n, sizeof line - n, pass.result > 0
+                          ? "  above horizon for 48h+" : "  no pass in 48h");
         }
         if (fabs(age) > 14)
-            snprintf(line + n, sizeof line - n, "  [elements %.0f days old]", age);
+            n += snprintf(line + n, sizeof line - n, "  [elements %.0f days old]", age);
+        size_t w = strlen(where);
+        if (n + (int)w < s->w && n + w < sizeof line) {
+            memmove(line + head + w, line + head, n - head + 1);
+            memcpy(line + head, where, w);
+        }
         screen_text(s, 0, y, line, 0xffe14d, BAR_BG);
     } else {
-        screen_text(s, 0, y, " no satellite data (press f to fetch)", 0xff8080, BAR_BG);
+        const char *why = nsats ? " no position for this satellite (decayed?)"
+                        : filter ? " no satellites match -s"
+                        : " no satellite data (press f to fetch)";
+        screen_text(s, 0, y, why, 0xff8080, BAR_BG);
     }
 
     double off = t - now();
@@ -477,82 +637,33 @@ static void draw_info(Screen *s, int y, double t, double speed, const char *stat
         screen_text(s, s->w - (int)strlen(line), y, line, 0x90c0ff, BAR_BG);
 }
 
-static void set_tz(const char *tz)
-{
-    setenv("TZ", tz, 1);
-    tzset();
-}
-
-/* In winter London reads the same as UTC, so the default list gives the UTC
- * slot to another capital. */
-static int london_is_utc(time_t tt)
-{
-    struct tm tm;
-    set_tz("Europe/London");
-    localtime_r(&tt, &tm);
-    set_tz("UTC");
-    return !tm.tm_isdst;
-}
-
-static void draw_clocks(Screen *s, int y, double t)
-{
-    const int cw = 13;
-    fill_row(s, y, 0x2500, 0x34445c);
-    fill_row(s, y + 1, ' ', 0);
-    fill_row(s, y + 2, ' ', 0);
-    screen_text(s, 2, y, " q quit  n/p sat  c closest  t tracks  l labels  [ ] warp  0 now  f fetch ",
-                0x708090, BAR_BG);
-
-    time_t tt = (time_t)floor(t);
-    struct tm utc, loc;
-    gmtime_r(&tt, &utc);
-    int merged = !custom_cities && london_is_utc(tt);
-    int fit = s->w / cw;
-    if (fit > ncities)
-        fit = ncities;
-    if (fit < 1)
-        return;
-
-    /* too narrow for every city: keep an evenly spread subset */
-    for (int i = 0; i < fit; i++) {
-        const City *c = &cities[fit == ncities ? i : i * ncities / fit];
-        static const City brasilia = {"Brasilia", "America/Sao_Paulo"};
-        if (merged && !strcmp(c->tz, "UTC"))
-            c = &brasilia;
-        set_tz(c->tz);
-        localtime_r(&tt, &loc);
-        int x = i * s->w / fit + (s->w / fit - cw) / 2;
-        int day = loc.tm_year != utc.tm_year ? (loc.tm_year > utc.tm_year ? 1 : -1)
-                : (loc.tm_yday > utc.tm_yday) - (loc.tm_yday < utc.tm_yday);
-        /* highlight whichever clock is showing UTC */
-        int is_utc = !strcmp(c->tz, "UTC") || (merged && !strcmp(c->tz, "Europe/London"));
-        uint32_t fg = is_utc ? 0xffe14d
-                    : loc.tm_hour >= 7 && loc.tm_hour < 19 ? 0xffffff : 0x7d93c0;
-        char buf[32], date[8] = "";
-        snprintf(buf, sizeof buf, "%.12s", c->label);
-        screen_text(s, x + (cw - (int)strlen(buf)) / 2, y + 1, buf, 0x8aa0b8, BAR_BG);
-        if (day)
-            snprintf(date, sizeof date, " %+d", day);
-        snprintf(buf, sizeof buf, "%02d:%02d:%02d%s", loc.tm_hour, loc.tm_min, loc.tm_sec, date);
-        screen_text(s, x + (cw - 8) / 2, y + 2, buf, fg, BAR_BG);
-    }
-    set_tz("UTC");
-}
-
+/* draw composes a whole frame for simulated time t, choosing the closest
+ * satellite first if none is selected.
+ */
 static void draw(Screen *s, double t, double speed, const char *status)
 {
+    if (clocks_picking()) {
+        clocks_draw_picker(s, t);
+        return;
+    }
     int maph = s->h - PANEL_ROWS;
     if (sel < 0)
         step_selection(t, 0);
+    else
+        refresh_rank(t);
     draw_map(s, maph, t);
     draw_info(s, maph, t, speed, status);
-    draw_clocks(s, maph + 1, t);
+    if (sel >= 0)
+        panel_draw(s, maph, &sats[sel], t, qth_lat, qth_lon,
+                   rank_of(sel) + 1, ranked);
+    clocks_draw(s, maph + 1, t);
 }
 
 /* ---- main ------------------------------------------------------------ */
 
-/* GNU screen mangles 24-bit colour unless specially configured, so use it only
- * where the terminal is known to cope. */
+/* truecolor reports whether the terminal is known to handle 24-bit colour.
+ * GNU screen mangles it unless specially configured, so it gets 256 colours.
+ */
 static int truecolor(void)
 {
     const char *c = getenv("COLORTERM");
@@ -562,14 +673,17 @@ static int truecolor(void)
            getenv("WT_SESSION");
 }
 
-/* The classic Windows console (wsl started from cmd or PowerShell) has fonts
- * without braille. Windows Terminal and editors identify themselves. */
+/* legacy_console guesses whether this is the classic Windows console (wsl
+ * started from cmd or PowerShell), whose fonts lack braille. Windows Terminal
+ * and editors identify themselves in the environment.
+ */
 static int legacy_console(void)
 {
     return getenv("WSL_DISTRO_NAME") && !getenv("WT_SESSION") &&
            !getenv("TERM_PROGRAM") && !getenv("TMUX") && !getenv("STY");
 }
 
+/* usage prints the command line help to f. */
 static void usage(FILE *f)
 {
     fputs("usage: dxclock [options]\n"
@@ -578,7 +692,7 @@ static void usage(FILE *f)
           "  -g GRID        or a Maidenhead locator (e.g. IO83 or IO83vl)\n"
           "  -s LIST        only satellites whose names start with these (ISS,SO-50)\n"
           "  -f FILE        read elements from FILE instead of fetching\n"
-          "  -c LABEL=ZONE  clock city (repeatable; replaces the default list)\n"
+          "  -c LABEL=ZONE  clock city (repeatable; replaces the saved row)\n"
           "  -a             plain dots for tracks (fonts without braille)\n"
           "  -b             braille tracks, even on the classic Windows console\n"
           "  -2             256 colours (automatic under GNU screen)\n"
@@ -590,6 +704,9 @@ static void usage(FILE *f)
           "dxclock " VERSION " by Luke Brooks. MIT License.\n", f);
 }
 
+/* parse_degrees reads an angle in decimal degrees into *out. It returns -1
+ * unless the whole string is a number from -limit to limit.
+ */
 static int parse_degrees(const char *str, double limit, double *out)
 {
     char *end;
@@ -600,11 +717,50 @@ static int parse_degrees(const char *str, double limit, double *out)
     return 0;
 }
 
+/* handle_key acts on one key press. speed is the time warp factor, sim the
+ * simulated time and last the wall clock at the previous frame.
+ */
+static void handle_key(int key, double *speed, double *sim, double *last)
+{
+    switch (key) {
+    case 'q': quit = 1; break;
+    case 'n': case '\t': case KEY_RIGHT: case KEY_DOWN:
+        step_selection(*sim, 1);
+        break;
+    case 'p': case KEY_LEFT: case KEY_UP:
+        step_selection(*sim, -1);
+        break;
+    case 'c': step_selection(*sim, 0); break;
+    case 't': show_tracks = !show_tracks; break;
+    case 'l': show_labels = !show_labels; break;
+    case ']': *speed = *speed >= 3600 ? 3600 : *speed == 1 ? 60 : *speed * 60; break;
+    case '[': *speed = *speed <= 60 ? 1 : *speed / 60; break;
+    case '0': *speed = 1; *sim = *last = now(); break;
+    case 'f': /* not reached with -f, which stays offline */
+        for (int i = 0; i < 2; i++)
+            feed_start(&feeds[i], now());
+        break;
+    case '/':
+        search.active = 1;
+        search.found = search.skip = 0;
+        search.text[0] = 0;
+        search.before = sel >= 0 ? sats[sel].catnum : -1;
+        break;
+    }
+}
+
+/* main parses the options, loads the elements and runs the display loop,
+ * redrawing once a second on the second, or ten times a second while time is
+ * warped.
+ *
+ * The exit status is 0 on success, 1 on a run-time failure and 2 for a bad
+ * command line.
+ */
 int main(int argc, char **argv)
 {
     Screen scr = {0};
     const char *file = NULL;
-    int once = 0, opt;
+    int once = 0, opt, custom_clocks = 0;
     braille = !legacy_console();
     scr.color256 = !truecolor();
 
@@ -643,11 +799,16 @@ int main(int argc, char **argv)
                 fprintf(stderr, "dxclock: -c wants LABEL=ZONE\n");
                 return 2;
             }
-            if (!custom_cities++)
-                ncities = 0;
             *eq = 0;
-            if (ncities < MAX_CITIES)
-                cities[ncities++] = (City){optarg, eq + 1};
+            if (!clocks_zone_exists(eq + 1)) {
+                fprintf(stderr, "dxclock: unknown time zone '%s'\n", eq + 1);
+                return 2;
+            }
+            if (clocks_add(optarg, eq + 1)) {
+                fprintf(stderr, "dxclock: too many clocks\n");
+                return 2;
+            }
+            custom_clocks = 1;
             break;
         }
         case 'a': braille = 0; break;
@@ -661,27 +822,33 @@ int main(int argc, char **argv)
         }
     }
 
+    if (optind < argc) {
+        fprintf(stderr, "dxclock: unexpected argument '%s'\n", argv[optind]);
+        return 2;
+    }
+
     set_tz("UTC");
     const char *status = "";
-    time_t fetched = 0;
-    int ok = 0;
-    if (file) {
+    double status_at = 0;
+    if (!custom_clocks)
+        clocks_load();
+    init_feeds();
+    if (file) { /* offline: no downloads, though cached frequencies are used */
+        ELEMENTS->url = NULL;
         if (load_tles(file)) {
             fprintf(stderr, "dxclock: no usable elements in %s\n", file);
             return 1;
         }
+        feed_open(FREQS);
     } else {
-        cache_path();
-        struct stat st;
-        if (!stat(tle_path, &st))
-            fetched = st.st_mtime;
-        load_tles(tle_path);
-        if (time(NULL) - fetched > REFRESH_SEC) {
-            fetch_start();
-            status = "fetching elements";
-            if (once && fetch_poll(1, &ok) && !ok)
+        for (int i = 0; i < 2; i++) {
+            feed_open(&feeds[i]);
+            if (!feed_stale(&feeds[i], now()))
+                continue;
+            feed_start(&feeds[i], now());
+            status = "fetching data";
+            if (once && feed_poll(&feeds[i], now(), 1) < 0)
                 status = "fetch failed";
-            fetched = time(NULL);
         }
     }
 
@@ -695,8 +862,10 @@ int main(int argc, char **argv)
             h = atoi(env);
     }
     if (once) {
-        if (w < 20 || h < 10 || screen_resize(&scr, w, h))
+        if (w < 20 || h < 10 || screen_resize(&scr, w, h)) {
+            fputs("dxclock: need at least 20x10\n", stderr);
             return 1;
+        }
         draw(&scr, now(), 1, "");
         screen_dump(&scr);
         screen_free(&scr);
@@ -713,12 +882,20 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_quit);
     signal(SIGHUP, on_quit);
     signal(SIGWINCH, on_resize);
+    signal(SIGTSTP, on_suspend);
     term_init();
     atexit(term_restore);
     resized = 1;
 
     double speed = 1, sim = now(), last = sim;
     while (!quit) {
+        if (suspend) { /* Ctrl-Z: hand back a sane terminal, then stop */
+            suspend = 0;
+            term_restore();
+            raise(SIGSTOP);
+            term_init();
+            resized = 1;
+        }
         if (resized) {
             resized = 0;
             term_size(&w, &h);
@@ -730,18 +907,29 @@ int main(int argc, char **argv)
         sim = speed == 1 && fabs(sim - last) < 2 ? real : sim + (real - last) * speed;
         last = real;
 
-        if (fetch_poll(0, &ok))
-            status = ok ? "elements updated" : "fetch failed";
-        if (!file && real - fetched > REFRESH_SEC) {
-            fetch_start();
-            fetched = real;
+        for (int i = 0; i < 2; i++) {
+            int got = feed_poll(&feeds[i], real, 0);
+            if (got) {
+                status = got > 0 ? (i ? "frequencies updated" : "elements updated")
+                                 : "fetch failed";
+                status_at = real;
+            }
+            if (!file && feed_stale(&feeds[i], real)) {
+                feed_start(&feeds[i], real);
+                status = "fetching data";
+                status_at = 0;
+            }
+        }
+        if (status_at && real - status_at > STATUS_SEC) {
+            status = "";
+            status_at = 0;
         }
 
         if (scr.w >= 40 && scr.h >= 12) {
             draw(&scr, sim, speed, status);
             screen_flush(&scr);
         } else {
-            fputs("\033[H\033[0mterminal too small", stdout);
+            fputs("\033[0m\033[2J\033[Hterminal too small", stdout);
             fflush(stdout);
         }
 
@@ -749,28 +937,33 @@ int main(int argc, char **argv)
         int wait = speed == 1 ? 1000 - (int)(fmod(now(), 1.0) * 1000) : 100;
         if (poll(&pfd, 1, wait < 10 ? 10 : wait) <= 0)
             continue;
-        char key;
-        if (read(STDIN_FILENO, &key, 1) != 1)
+        char keys[512]; /* room for a burst of key repeat */
+        ssize_t got = read(STDIN_FILENO, keys, sizeof keys);
+        if (got <= 0)
             break;
-        switch (key) {
-        case 'q': quit = 1; break;
-        case 'n': case '\t': step_selection(sim, 1); break;
-        case 'p': step_selection(sim, -1); break;
-        case 'c': step_selection(sim, 0); break;
-        case 't': show_tracks = !show_tracks; break;
-        case 'l': show_labels = !show_labels; break;
-        case ']': speed = speed >= 3600 ? 3600 : speed == 1 ? 60 : speed * 60; break;
-        case '[': speed = speed <= 60 ? 1 : speed / 60; break;
-        case '0': speed = 1; sim = last = now(); break;
-        case 'f':
-            if (!file) {
-                fetch_start();
-                fetched = now();
-                status = "fetching elements";
+        for (int i = 0; i < got;) {
+            int key = term_key(keys, (int)got, &i);
+            if (clocks_editing()) {
+                clocks_key(key, scr.w, sim);
+            } else if (search.active) {
+                search_key(key, sim);
+            } else if (panel_key(key)) {
+                continue;
+            } else if (key == '\r' || key == '\n') {
+                panel_open();
+            } else if (key == 'e') {
+                clocks_edit_start(scr.w, sim);
+            } else if (key != 'f' || !file) {
+                if (key == 'f') {
+                    status = "fetching data";
+                    status_at = 0;
+                }
+                handle_key(key, &speed, &sim, &last);
             }
-            break;
         }
     }
+    for (int i = 0; i < 2; i++)
+        feed_cancel(&feeds[i]);
     term_restore();
     screen_free(&scr);
     return 0;

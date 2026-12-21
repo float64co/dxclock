@@ -4,6 +4,9 @@
 #include <math.h>
 #include <stdio.h>
 
+/* main propagates the Spacetrack Report #3 sample satellite and fails if any
+ * position differs from the published one by more than 1 km.
+ */
 int main(void)
 {
     const char *l1 = "1 88888U          80275.98708465  .00073094  13844-3  66816-4 0    8";

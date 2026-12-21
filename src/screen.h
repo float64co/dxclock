@@ -1,3 +1,7 @@
+/* screen.h declares the terminal screen: a grid of coloured cells, raw
+ * keyboard input and the full-screen mode. The functions are described fully
+ * in screen.c.
+ */
 #ifndef SCREEN_H
 #define SCREEN_H
 
@@ -11,16 +15,18 @@ enum {
     KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN
 };
 
+/* Cell is one character position on the screen. */
 typedef struct {
     uint32_t ch, fg, bg;    /* code point, 0xRRGGBB */
 } Cell;
 
+/* Screen holds the frame being drawn, cur, and the one on the terminal, old.
+ * color256 selects the 256-colour palette.
+ */
 typedef struct {
     int w, h, color256;
     Cell *cur, *old;
 } Screen;
-
-/* See screen.c for the full description of each function. */
 
 /* screen_free releases the buffers. */
 void screen_free(Screen *s);

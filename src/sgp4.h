@@ -1,6 +1,12 @@
+/* sgp4.h declares orbit propagation from two-line element sets. The
+ * functions are described fully in sgp4.c.
+ */
 #ifndef SGP4_H
 #define SGP4_H
 
+/* Sat is one satellite: its elements as parsed, followed by the constants
+ * sat_init() derives from them.
+ */
 typedef struct {
     char name[25];
     int catnum;

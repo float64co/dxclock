@@ -21,7 +21,7 @@ favour of Brasilia; London is highlighted as the UTC reference.
 | key     | action                          |
 |---------|---------------------------------|
 | `→` `↓` `n`, `←` `↑` `p` | step to the next farther / nearer satellite |
-| Enter   | details panel (Esc or Backspace closes) |
+| Enter   | details panel (Enter, Esc or Backspace closes) |
 | `c`     | jump to the closest one |
 | `/`     | search by name (Tab next, Esc cancel) |
 | `e`     | edit the clock row              |

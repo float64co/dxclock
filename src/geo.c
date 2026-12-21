@@ -1,9 +1,15 @@
+/* geo.c turns orbit positions into places on the Earth and directions from
+ * an observer, and finds passes, the sun and grid squares.
+ */
 #include "geo.h"
 
 #include <ctype.h>
 #include <math.h>
 #include <string.h>
 
+/* WGS_A and WGS_E2 are the WGS-84 equatorial radius in km and eccentricity
+ * squared.
+ */
 #define WGS_A 6378.137
 #define WGS_E2 0.00669437999014
 

@@ -1,11 +1,11 @@
+/* panel.h declares the side panel about one satellite. The functions are
+ * described fully in panel.c.
+ */
 #ifndef PANEL_H
 #define PANEL_H
 
 #include "screen.h"
 #include "sgp4.h"
-
-/* The side panel about one satellite. See panel.c for the full description of
- * each function. */
 
 /* panel_open shows the panel. */
 void panel_open(void);

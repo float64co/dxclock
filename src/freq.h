@@ -1,3 +1,6 @@
+/* freq.h declares the satellite frequency table. The functions are described
+ * fully in freq.c.
+ */
 #ifndef FREQ_H
 #define FREQ_H
 
@@ -10,8 +13,6 @@ typedef struct {
     double up_lo, up_hi, down_lo, down_hi, baud;
     char mode[12], tone[8], desc[72];
 } Freq;
-
-/* See freq.c for the full description of each function. */
 
 /* freq_load reads SatNOGS transmitter JSON; 0 on success. */
 int freq_load(const char *path);

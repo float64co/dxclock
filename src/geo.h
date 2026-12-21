@@ -1,18 +1,23 @@
+/* geo.h declares the geometry of satellites, sun and observer. The functions
+ * are described fully in geo.c.
+ */
 #ifndef GEO_H
 #define GEO_H
 
 #include "sgp4.h"
 
+/* PI, DEG (radians in a degree) and EARTH_R (mean radius in km) are shared
+ * by the geometry and drawing code.
+ */
 #define PI 3.14159265358979323846
 #define DEG (PI / 180)
 #define EARTH_R 6371.0
 
+/* Pos is where a satellite is at one moment. */
 typedef struct {
     double lat, lon, alt;   /* degrees, degrees, km */
     double ecef[3];         /* km */
 } Pos;
-
-/* See geo.c for the full description of each function. */
 
 /* wrap180 brings an angle into [-180, 180) degrees. */
 double wrap180(double deg);

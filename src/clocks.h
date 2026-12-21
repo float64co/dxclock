@@ -1,12 +1,12 @@
+/* clocks.h declares the row of city clocks and its editor. The functions are
+ * described fully in clocks.c.
+ */
 #ifndef CLOCKS_H
 #define CLOCKS_H
 
 #include "screen.h"
 
 #include <stddef.h>
-
-/* The row of city clocks and its editor. See clocks.c for the full
- * description of each function. */
 
 /* set_tz selects the time zone used by localtime_r. */
 void set_tz(const char *tz);

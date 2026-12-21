@@ -9,6 +9,10 @@
 #include <string.h>
 #include <time.h>
 
+/* WIDTH is the panel's width in columns. MAX_LINES and LINE_LEN bound its
+ * text, PASSES is how many passes are listed, FG and BG are white on black,
+ * LIGHT_KM_S is the speed of light and SGP4_RE the unit of Sat.ao in km.
+ */
 #define WIDTH 62
 #define MAX_LINES 400
 #define LINE_LEN 128
@@ -18,15 +22,23 @@
 #define LIGHT_KM_S 299792.458
 #define SGP4_RE 6378.135    /* the unit of Sat.ao */
 
+/* visible is set while the panel is open. scroll is the first line shown and
+ * page how many fit.
+ */
 static int visible, scroll, page = 10;
+/* lines is the panel's text, rebuilt for every frame; nlines of it are used.
+ */
 static char lines[MAX_LINES][LINE_LEN];
 static int nlines;
 
+/* Pass is one predicted pass: rise and set times, peak elevation and the
+ * azimuths at each end.
+ */
 typedef struct {
     double aos, los, maxel, az_aos, az_los;
 } Pass;
 
-/* predicted passes, cached for one satellite and observer */
+/* cache holds the predicted passes for one satellite and observer. */
 static struct {
     int catnum, count, always_up;
     double computed, lat, lon, epoch;
@@ -46,7 +58,7 @@ int panel_is_open(void)
     return visible;
 }
 
-/* panel_key closes the panel on Esc or Backspace and scrolls it with PgUp,
+/* panel_key closes the panel on Enter, Esc or Backspace and scrolls it with PgUp,
  * PgDn, Home and End. It returns 0 for any other key, or if the panel is
  * closed, so that the caller can act on it.
  */
@@ -55,7 +67,7 @@ int panel_key(int key)
     if (!visible)
         return 0;
     switch (key) {
-    case KEY_ESC: case 127: case '\b': visible = 0; break;
+    case '\r': case '\n': case KEY_ESC: case 127: case '\b': visible = 0; break;
     case KEY_PAGE_UP:   scroll -= page; break;
     case KEY_PAGE_DOWN: scroll += page; break;
     case KEY_HOME:      scroll = 0; break;
@@ -342,7 +354,7 @@ void panel_draw(Screen *s, int height, const Sat *sat, double t,
         screen_text(s, left + 2, y, lines[scroll + y], FG, BG);
 
     char help[96];
-    snprintf(help, sizeof help, "Esc/Backspace close  PgUp/PgDn scroll %s%s",
+    snprintf(help, sizeof help, "Enter/Esc close  PgUp/PgDn scroll %s%s",
              scroll > 0 ? " \xe2\x86\x91" : "",
              scroll + page < nlines ? " \xe2\x86\x93 more" : "");
     screen_text(s, left + 2, height - 1, help, FG, BG);

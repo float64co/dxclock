@@ -11,16 +11,24 @@
 #include <time.h>
 #include <unistd.h>
 
+/* MAX_CITIES and MAX_ZONES bound the row and the city list, CELL_W is the
+ * width of one clock in columns, ZONEINFO is the system time zone database
+ * and EDIT_BG is the editor's highlight colour.
+ */
 #define MAX_CITIES 16
 #define MAX_ZONES 600
 #define CELL_W 13
 #define ZONEINFO "/usr/share/zoneinfo"
 #define EDIT_BG 0x005fd7
 
+/* City is one clock: the name shown and its time zone. */
 typedef struct {
     char label[32], tz[48];
 } City;
 
+/* cities is the clock row, initially the default one, and ncities its
+ * length.
+ */
 static City cities[MAX_CITIES] = {
     {"Honolulu", "Pacific/Honolulu"},   {"Los Angeles", "America/Los_Angeles"},
     {"Chicago", "America/Chicago"},     {"New York", "America/New_York"},
@@ -32,16 +40,23 @@ static int ncities = 10;
 static int fixed;       /* the user chose the row: show it exactly as it is */
 static int from_args;   /* the row came from -c, so edits are not saved */
 
+/* CLOSED, ROW and LIST are the editor's states: not editing, choosing a
+ * clock, and choosing a city for it. mode holds the current one.
+ */
 enum { CLOSED, ROW, LIST };
 static int mode = CLOSED;
 static int chosen;      /* index into cities[] of the highlighted clock */
 static const char *notice = "";
 
+/* Zone is one entry of the city list. */
 typedef struct {
     char label[32], tz[48], country[48];
     long offset;    /* seconds ahead of UTC when the list was opened */
 } Zone;
 
+/* zones is the city list, loaded on first use. matches holds the indices of
+ * those that fit the search box.
+ */
 static Zone zones[MAX_ZONES];
 static int nzones;
 static int matches[MAX_ZONES], nmatches;

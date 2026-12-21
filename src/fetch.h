@@ -1,3 +1,6 @@
+/* fetch.h declares cached background downloads. The functions are described
+ * fully in fetch.c.
+ */
 #ifndef FETCH_H
 #define FETCH_H
 
@@ -12,8 +15,6 @@ typedef struct {
     double fetched;                 /* Unix time of the copy we have */
     pid_t pid;                      /* running download, or 0 */
 } Feed;
-
-/* See fetch.c for the full description of each function. */
 
 /* feed_open loads the cached copy of a feed. */
 void feed_open(Feed *f);

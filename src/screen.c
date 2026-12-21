@@ -1,3 +1,6 @@
+/* screen.c draws to the terminal with ANSI escape sequences and reads keys
+ * from it, without any curses library.
+ */
 #include "screen.h"
 
 #include <stdio.h>
@@ -7,6 +10,9 @@
 #include <termios.h>
 #include <unistd.h>
 
+/* saved is the terminal mode to restore, and raw is set while term_init() is
+ * in effect.
+ */
 static struct termios saved;
 static int raw;
 

@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <string.h>
 
+/* ENTRY builds the JSON for one transmitter, with a nested object to be
+ * skipped.
+ */
 #define ENTRY(id, up, down, desc, alive) \
     "{\"norad_cat_id\":" id ",\"uplink_low\":" up ",\"downlink_low\":" down \
     ",\"mode\":\"FM\",\"description\":\"" desc "\",\"alive\":" alive \

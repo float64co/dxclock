@@ -26,26 +26,38 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "0.0.3"
+/* VERSION is reported by --version. TLE_URL and FREQ_URL are where elements
+ * and frequencies come from, and MAX_SATS bounds the list.
+ */
+#define VERSION "0.0.4"
 #define TLE_URL "https://www.amsat.org/tle/current/nasabare.txt"
 #define MAX_SATS 256
 #define FREQ_URL "https://db.satnogs.org/api/transmitters/?format=json"
 #define STATUS_SEC 10.0     /* how long a fetch result stays on screen */
 #define PANEL_ROWS 4        /* satellite info, rule, city names, times */
 
-/* labelled on the map even when not selected */
+/* favorites are labelled on the map even when not selected. */
 static const char *favorites[] = {"ISS", "SO-50", "AO-91", "RS-44", "AO-07", "PO-101"};
 
+/* sats is the loaded satellite list, nsats long. sel is the index of the
+ * selected one, or -1 before one has been chosen.
+ */
 static Sat sats[MAX_SATS];
 static int nsats, sel = -1;
+/* show_tracks and show_labels are toggled by the t and l keys. braille is
+ * cleared for fonts without braille characters.
+ */
 static int show_tracks, show_labels = 1;
 static int braille = 1;
 static int greyscale;       /* map theme: m toggles it, --grey starts in it */
 static double qth_lat = 53.4808, qth_lon = -2.2426; /* Manchester, UK */
 static const char *filter;
+/* quit, resized and suspend are set by signal handlers and acted on by the
+ * main loop.
+ */
 static volatile sig_atomic_t quit, resized, suspend;
 
-/* cached pass prediction for the selected satellite */
+/* pass caches the pass prediction for the selected satellite. */
 static struct {
     int sat, result; /* what next_pass() returned */
     double computed, aos, los, maxel;
@@ -74,21 +86,30 @@ static double now(void)
     return tv.tv_sec + tv.tv_usec / 1e6;
 }
 
-/* Satellites move, so the order is a snapshot: it holds still while you step
- * through it and is retaken after a pause. */
+/* RANK_HOLD is how many seconds the nearest-first order is kept. Satellites
+ * move, so the order is a snapshot: it holds still while you step through it
+ * and is retaken after a pause.
+ */
 #define RANK_HOLD 30.0
 
+/* Ranked is one entry of the nearest-first order: a satellite index and its
+ * distance.
+ */
 typedef struct {
     int idx;
     double km;
 } Ranked;
 
+/* order is the current snapshot of that order. */
 static Ranked order[MAX_SATS];
 static int ranked;          /* entries in order[], 0 when stale */
 static double ranked_used;  /* wall clock of the last step */
 
-/* elements come first: they are what the display cannot do without */
+/* feeds are the two downloads. Elements come first: they are what the display
+ * cannot do without.
+ */
 static Feed feeds[2];
+/* ELEMENTS and FREQS name the two entries of feeds. */
 #define ELEMENTS (&feeds[0])
 #define FREQS (&feeds[1])
 
@@ -246,6 +267,7 @@ static void step_selection(double t, int dir)
 
 /* ---- search ---------------------------------------------------------- */
 
+/* search is the state of the / prompt. */
 static struct {
     int active, found, skip;  /* skip: matches passed over with Tab */
     int before;               /* catalog number selected before the search */

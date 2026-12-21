@@ -8,6 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* PI and TAU are a half and a whole turn in radians. RE (Earth radius, km),
+ * MU (gravitational parameter, km^3/s^2) and J2 to J4 (zonal harmonics) are
+ * the WGS-72 values that element sets are fitted with.
+ */
 #define PI 3.14159265358979323846
 #define TAU (2 * PI)
 #define RE 6378.135

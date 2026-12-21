@@ -7,10 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* MAX_FREQS bounds the links kept, MAX_DEPTH the JSON nesting followed and
+ * MAX_BYTES the size of file accepted.
+ */
 #define MAX_FREQS 8192
 #define MAX_DEPTH 8
 #define MAX_BYTES (32L << 20)
 
+/* table holds every active link from the last good load, count of them. */
 static Freq table[MAX_FREQS];
 static int count;
 

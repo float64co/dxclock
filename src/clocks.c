@@ -280,7 +280,7 @@ void clocks_draw(Screen *s, int y, double t)
     screen_fill_row(s, y + 1, ' ', 0, BAR_BG);
     screen_fill_row(s, y + 2, ' ', 0, BAR_BG);
     if (mode == CLOSED)
-        screen_text(s, 2, y, " q quit  arrows sat  enter info  c closest  / search  t tracks  l labels"
+        screen_text(s, 2, y, " q quit  arrows sat  enter info  c closest  / search  t tracks  l labels  m theme"
                     "  [ ] warp  0 now  f fetch  e clocks ", 0x708090, BAR_BG);
     else
         screen_text(s, 2, y, " EDIT CLOCKS  \xe2\x86\x90/\xe2\x86\x92 choose  Enter change"

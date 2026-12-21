@@ -10,7 +10,7 @@ line, amateur satellites with ground tracks and footprints, and city clocks.
     make test                        # SGP4 against Spacetrack Report #3
     make install                     # to ~/.local; with sudo, to /usr/local
 
-Needs a UTF-8 terminal and `curl`. `--grey` draws the map in greyscale. Colour depth is detected; force it with `-2` (256) or `-T` (24-bit). Use `-a` if tracks show up as boxes (automatic
+Needs a UTF-8 terminal and `curl`. `m` switches between the colour and grey maps; `--grey` starts in grey. Colour depth is detected; force it with `-2` (256) or `-T` (24-bit). Use `-a` if tracks show up as boxes (automatic
 on the classic Windows console).
 
 While London is on GMT, the default clock row drops the separate UTC clock in
@@ -27,6 +27,7 @@ favour of Brasilia; London is highlighted as the UTC reference.
 | `e`     | edit the clock row              |
 | `t`     | tracks for all satellites       |
 | `l`     | labels                          |
+| `m`     | colour / grey map               |
 | `]` `[` | time warp faster / slower       |
 | `0`     | back to the present             |
 | `f`     | fetch fresh data                |

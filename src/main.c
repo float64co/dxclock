@@ -40,7 +40,7 @@ static Sat sats[MAX_SATS];
 static int nsats, sel = -1;
 static int show_tracks, show_labels = 1;
 static int braille = 1;
-static int greyscale;       /* --grey: a map without colour */
+static int greyscale;       /* map theme: m toggles it, --grey starts in it */
 static double qth_lat = 53.4808, qth_lon = -2.2426; /* Manchester, UK */
 static const char *filter;
 static volatile sig_atomic_t quit, resized, suspend;
@@ -343,7 +343,7 @@ static double land_fraction(double x, double y, double w, double h)
 
 /* map_color returns the colour of pixel (x, y) in a w by h equirectangular
  * map, given the subsolar point at slat, slon. Set low for the 256-colour
- * palette. With --grey the same shading is done in greys.
+ * palette. In the grey theme the same shading is done in greys.
  *
  * The sun's elevation at the pixel decides between the day and night colours,
  * blending across twilight, and adds a warm tint along the grey line, where
@@ -702,7 +702,7 @@ static void usage(FILE *f)
           "  -b             braille tracks, even on the classic Windows console\n"
           "  -2             256 colours (automatic under GNU screen)\n"
           "  -T             force 24-bit colour\n"
-          "  --grey         greyscale world map\n"
+          "  --grey         start with a greyscale world map (m toggles)\n"
           "  -1             print one frame and exit\n"
           "  -h, --help     this help\n"
           "  --version      print the version and exit\n"
@@ -739,6 +739,7 @@ static void handle_key(int key, double *speed, double *sim, double *last)
     case 'c': step_selection(*sim, 0); break;
     case 't': show_tracks = !show_tracks; break;
     case 'l': show_labels = !show_labels; break;
+    case 'm': greyscale = !greyscale; break;
     case ']': *speed = *speed >= 3600 ? 3600 : *speed == 1 ? 60 : *speed * 60; break;
     case '[': *speed = *speed <= 60 ? 1 : *speed / 60; break;
     case '0': *speed = 1; *sim = *last = now(); break;

@@ -26,7 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "0.0.2"
+#define VERSION "0.0.3"
 #define TLE_URL "https://www.amsat.org/tle/current/nasabare.txt"
 #define MAX_SATS 256
 #define FREQ_URL "https://db.satnogs.org/api/transmitters/?format=json"
@@ -40,6 +40,7 @@ static Sat sats[MAX_SATS];
 static int nsats, sel = -1;
 static int show_tracks, show_labels = 1;
 static int braille = 1;
+static int greyscale;       /* --grey: a map without colour */
 static double qth_lat = 53.4808, qth_lon = -2.2426; /* Manchester, UK */
 static const char *filter;
 static volatile sig_atomic_t quit, resized, suspend;
@@ -342,7 +343,7 @@ static double land_fraction(double x, double y, double w, double h)
 
 /* map_color returns the colour of pixel (x, y) in a w by h equirectangular
  * map, given the subsolar point at slat, slon. Set low for the 256-colour
- * palette.
+ * palette. With --grey the same shading is done in greys.
  *
  * The sun's elevation at the pixel decides between the day and night colours,
  * blending across twilight, and adds a warm tint along the grey line, where
@@ -356,15 +357,18 @@ static uint32_t map_color(int x, int y, int w, int h, double slat, double slon,
                 cos(lat * DEG) * cos(slat * DEG) * cos((lon - slon) * DEG);
     double el = asin(cz > 1 ? 1 : cz < -1 ? -1 : cz) / DEG;
     double f = land_fraction(x, y, w, h);
-    uint32_t day = mix(0x1d5f96, 0x5c9a4b, f);
+    uint32_t day = greyscale ? mix(0x4e4e4e, 0x8a8a8a, f) : mix(0x1d5f96, 0x5c9a4b, f);
     /* the 256-colour palette would turn the usual night shades grey */
     uint32_t night = low ? mix(0x00005f, 0x4e4e4e, f) : mix(0x102a50, 0x46584a, f);
+    if (greyscale)
+        night = mix(0x121212, 0x303030, f);
     /* civil twilight fades day into night */
     double t = (el + 6) / 9;
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     uint32_t c = mix(night, day, t);
     double grey = 1 - fabs(el + 1.5) / 4.5; /* the grey line */
-    return grey > 0 ? mix(c, 0xc0703c, grey * 0.35) : c;
+    uint32_t line = greyscale ? 0xbcbcbc : 0xc0703c;
+    return grey > 0 ? mix(c, line, grey * 0.35) : c;
 }
 
 /* to_cell converts a latitude and longitude to a position on a w by h grid
@@ -424,7 +428,8 @@ static void track(Screen *s, int maph, const Sat *sat, double t, int selected)
     for (double d = from; d <= to; d += step)
         if (!sat_position(sat, t + d, &p))
             dot(s, maph, p.lat, p.lon,
-                !selected ? 0xb0a060 : d < 0 ? 0x8a8a8a : 0xffe14d);
+                !selected ? 0xb0a060 : d >= 0 ? 0xffe14d
+                : greyscale ? 0xc6c6c6 : 0x8a8a8a); /* past: visible on land */
 }
 
 /* footprint draws the circle on the ground inside which the satellite at p is
@@ -697,6 +702,7 @@ static void usage(FILE *f)
           "  -b             braille tracks, even on the classic Windows console\n"
           "  -2             256 colours (automatic under GNU screen)\n"
           "  -T             force 24-bit colour\n"
+          "  --grey         greyscale world map\n"
           "  -1             print one frame and exit\n"
           "  -h, --help     this help\n"
           "  --version      print the version and exit\n"
@@ -769,6 +775,8 @@ int main(int argc, char **argv)
         {"lon", required_argument, NULL, 'x'},
         {"help", no_argument, NULL, 'h'},
         {"version", no_argument, NULL, 'V'},
+        {"grey", no_argument, NULL, 'G'},
+        {"gray", no_argument, NULL, 'G'},
         {0},
     };
     while ((opt = getopt_long(argc, argv, "g:s:f:c:abT21h", longopts, NULL)) != -1) {
@@ -811,6 +819,7 @@ int main(int argc, char **argv)
             custom_clocks = 1;
             break;
         }
+        case 'G': greyscale = 1; break;
         case 'a': braille = 0; break;
         case 'b': braille = 1; break;
         case '2': scr.color256 = 1; break;

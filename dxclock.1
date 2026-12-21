@@ -1,0 +1,105 @@
+.TH DXCLOCK 1 "2026-12-21" "dxclock 0.0.1" "User Commands"
+.SH NAME
+dxclock \- terminal world clock, day/night map and amateur satellite tracker
+.SH SYNOPSIS
+.B dxclock
+.RI [ options ]
+.SH DESCRIPTION
+.B dxclock
+fills the terminal with a world map showing day, night and the grey line,
+plots amateur radio satellites with ground tracks and footprints, and shows
+city clocks along the bottom.
+.PP
+Satellites are ordered by distance over the ground from your position, and the
+closest one is selected at startup.
+The order holds while you step through it and is retaken after 30 seconds idle.
+.SH OPTIONS
+.TP
+.BI \-\-lat " DEG"
+Your latitude, north positive.
+Default 53.4808 (Manchester, UK).
+.TP
+.BI \-\-lon " DEG"
+Your longitude, east positive.
+Default \-2.2426.
+.TP
+.BI \-g " GRID"
+Set your position from a 4 or 6 character Maidenhead locator.
+.TP
+.BI \-s " LIST"
+Show only satellites whose names start with an entry in the comma-separated
+.IR LIST .
+.TP
+.BI \-f " FILE"
+Read two-line elements from
+.I FILE
+instead of fetching them.
+.TP
+.BI \-c " LABEL" = ZONE
+Add a clock for the time zone
+.IR ZONE .
+May be repeated; the first use replaces the default list.
+.TP
+.B \-a
+Draw tracks with plain dots, for fonts without braille.
+.TP
+.B \-b
+Draw tracks with braille, even on the classic Windows console.
+.TP
+.B \-2
+Use 256 colours.
+This is automatic under GNU screen.
+.TP
+.B \-T
+Force 24-bit colour.
+.TP
+.B \-1
+Print one frame and exit.
+.TP
+.BR \-h ", " \-\-help
+Show help and exit.
+.TP
+.B \-\-version
+Show the version and exit.
+.SH KEYS
+.TP
+.BR n ", " Tab
+Select the next farther satellite.
+.TP
+.B p
+Select the next nearer satellite.
+.TP
+.B c
+Jump to the closest satellite.
+.TP
+.B t
+Toggle tracks for all satellites.
+.TP
+.B l
+Toggle labels.
+.TP
+.BR ] ", " [
+Speed up or slow down time.
+.TP
+.B 0
+Return to the present.
+.TP
+.B f
+Fetch fresh elements.
+.TP
+.B q
+Quit.
+.SH FILES
+.TP
+.I ~/.cache/dxclock/amsat.tle
+Cached elements from AMSAT, refreshed every 12 hours.
+.I XDG_CACHE_HOME
+is honoured.
+.SH BUGS
+Objects with periods of 225 minutes or more use a simplified J2 orbit instead
+of SDP4: good enough for the map, not for pointing an antenna.
+.SH AUTHOR
+Luke Brooks.
+.SH COPYRIGHT
+Copyright \(co 2026 Luke Brooks.
+MIT License.

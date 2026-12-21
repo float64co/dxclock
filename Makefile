@@ -1,0 +1,25 @@
+CC ?= cc
+CFLAGS ?= -O2
+CFLAGS += -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE
+# system-wide under sudo (where HOME is /root), otherwise for the current user
+EUID := $(shell id -u)
+PREFIX ?= $(if $(filter 0,$(EUID)),/usr/local,$(HOME)/.local)
+MANDIR ?= $(PREFIX)/share/man
+
+SRC = src/main.c src/screen.c src/geo.c src/sgp4.c
+
+dxclock: $(SRC) src/geo.h src/screen.h src/sgp4.h src/land.h
+	$(CC) $(CFLAGS) -o $@ $(SRC) -lm
+
+test: tests/test_sgp4.c src/sgp4.c src/sgp4.h
+	$(CC) $(CFLAGS) -o tests/test_sgp4 tests/test_sgp4.c src/sgp4.c -lm
+	./tests/test_sgp4
+
+install: dxclock
+	install -Dm755 dxclock $(DESTDIR)$(PREFIX)/bin/dxclock
+	install -Dm644 dxclock.1 $(DESTDIR)$(MANDIR)/man1/dxclock.1
+
+clean:
+	rm -f dxclock tests/test_sgp4
+
+.PHONY: test install clean

@@ -54,6 +54,11 @@ This is automatic under GNU screen.
 .B \-T
 Force 24-bit colour.
 .TP
+.B \-\-auto
+Follow the highest satellite above the horizon, or the next to rise within
+48 hours. Keep the current selection if neither exists. Stepping, jumping
+to the closest satellite or starting a search turns this off.
+.TP
 .BR \-\-grey ", " \-\-gray
 Start with the world map in greys;
 .B m
@@ -91,6 +96,9 @@ closes it.
 .TP
 .B c
 Jump to the closest satellite.
+.TP
+.B C
+Toggle automatic selection (see \-\-auto).
 .TP
 .B /
 Search by name. The match is selected as you type;

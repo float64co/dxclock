@@ -23,6 +23,7 @@ favour of Brasilia; London is highlighted as the UTC reference.
 | `→` `↓` `n`, `←` `↑` `p` | step to the next farther / nearer satellite |
 | Enter   | details panel (Enter, Esc or Backspace closes) |
 | `c`     | jump to the closest one |
+| `C`     | toggle AUTO (also available at startup with `--auto`) |
 | `/`     | search by name (Tab next, Esc cancel) |
 | `e`     | edit the clock row              |
 | `t`     | tracks for all satellites       |
@@ -32,6 +33,8 @@ favour of Brasilia; London is highlighted as the UTC reference.
 | `0`     | back to the present             |
 | `f`     | fetch fresh data                |
 | `q`     | quit                            |
+
+AUTO follows the highest satellite above your horizon, or the next to rise within 48 hours. If neither exists, the selection stays put. Stepping, pressing `c` or starting a search disables AUTO.
 
 Satellites are ordered by distance over the ground from your position. The
 order holds while you step through it and is retaken after 30 seconds idle.

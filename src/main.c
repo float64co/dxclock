@@ -44,6 +44,11 @@ static const char *favorites[] = {"ISS", "SO-50", "AO-91", "RS-44", "AO-07", "PO
  */
 static Sat sats[MAX_SATS];
 static int nsats, sel = -1;
+static enum { OFF, CLOSEST, ELEVATION } auto_select;
+static struct {
+    double from, until;
+    int idx;
+} rise;
 /* show_tracks and show_labels are toggled by the t and l keys. braille is
  * cleared for fonts without braille characters.
  */
@@ -176,6 +181,7 @@ static int load_tles(const char *path)
         if (sats[i].catnum == keep)
             sel = i;
     pass.sat = -1;
+    rise.until = rise.from;
     return 0;
 }
 
@@ -610,7 +616,9 @@ static void draw_info(Screen *s, int y, double t, double speed, const char *stat
         snprintf(where, sizeof where, "  %.1f%c %.1f%c  %.0f km",
                  fabs(p.lat), p.lat < 0 ? 'S' : 'N',
                  fabs(p.lon), p.lon < 0 ? 'W' : 'E', p.alt);
-        n = snprintf(line, sizeof line, " %s%s%s", sat->name,
+        const char *mode = auto_select == CLOSEST ? "AUTO-C " :
+                           auto_select == ELEVATION ? "AUTO-E " : "";
+        n = snprintf(line, sizeof line, " %s%s%s%s", mode, sat->name,
                      *radio ? "  " : "", radio);
         int head = n; /* where the position goes, if it fits */
         double age = (t - sat->epoch) / 86400;
@@ -664,9 +672,61 @@ static void draw_info(Screen *s, int y, double t, double speed, const char *stat
         screen_text(s, s->w - (int)strlen(line), y, line, 0x90c0ff, BAR_BG);
 }
 
-/* draw composes a whole frame for simulated time t, choosing the closest
- * satellite first if none is selected.
+/* Follow the highest satellite above the horizon. When the sky is empty,
+ * cache the earliest rise until then, a time rewind or a catalog change.
  */
+static void follow_sky(double t)
+{
+    double highest = 0;
+    int best = -1;
+    for (int i = 0; i < nsats; i++) {
+        Pos p;
+        double az, el, range;
+        if (sat_position(&sats[i], t, &p))
+            continue;
+        look_angle(&p, qth_lat, qth_lon, &az, &el, &range);
+        if (el > highest) {
+            highest = el;
+            best = i;
+        }
+    }
+    if (best >= 0) {
+        sel = best;
+        return;
+    }
+    if (t < rise.from || t >= rise.until) {
+        rise.from = t;
+        rise.until = t + 48 * 3600;
+        rise.idx = -1;
+        for (int i = 0; i < nsats; i++) {
+            double aos, los, maxel;
+            if (!next_pass(&sats[i], t, qth_lat, qth_lon, &aos, &los, &maxel)
+                && aos > t && aos < rise.until) {
+                rise.idx = i;
+                rise.until = aos;
+            }
+        }
+        if (rise.idx < 0)
+            rise.until = t + 3600; /* retry an empty forecast hourly */
+    }
+    if (rise.idx >= 0)
+        sel = rise.idx;
+}
+
+/* update_selection keeps the distance order current and follows the chosen
+ * mode. With no selection yet, start with the closest satellite.
+ */
+static void update_selection(double t)
+{
+    if (sel < 0 || auto_select == CLOSEST)
+        step_selection(t, 0);
+    else
+        refresh_rank(t);
+    if (auto_select == ELEVATION && nsats)
+        follow_sky(t);
+}
+
+/* draw composes a whole frame for simulated time t. */
 static void draw(Screen *s, double t, double speed, const char *status)
 {
     if (clocks_picking()) {
@@ -674,10 +734,7 @@ static void draw(Screen *s, double t, double speed, const char *status)
         return;
     }
     int maph = s->h - PANEL_ROWS;
-    if (sel < 0)
-        step_selection(t, 0);
-    else
-        refresh_rank(t);
+    update_selection(t);
     draw_map(s, maph, t);
     draw_info(s, maph, t, speed, status);
     if (sel >= 0)
@@ -724,6 +781,8 @@ static void usage(FILE *f)
           "  -b             braille tracks, even on the classic Windows console\n"
           "  -2             256 colours (automatic under GNU screen)\n"
           "  -T             force 24-bit colour\n"
+          "  --auto-closest    follow the closest satellite (C toggles)\n"
+          "  --auto-elevation  follow the highest satellite or next rise (E toggles)\n"
           "  --grey         start with a greyscale world map (m toggles)\n"
           "  -1             print one frame and exit\n"
           "  -h, --help     this help\n"
@@ -753,12 +812,19 @@ static void handle_key(int key, double *speed, double *sim, double *last)
     switch (key) {
     case 'q': quit = 1; break;
     case 'n': case '\t': case KEY_RIGHT: case KEY_DOWN:
+        auto_select = OFF;
         step_selection(*sim, 1);
         break;
     case 'p': case KEY_LEFT: case KEY_UP:
+        auto_select = OFF;
         step_selection(*sim, -1);
         break;
-    case 'c': step_selection(*sim, 0); break;
+    case 'c':
+        auto_select = OFF;
+        step_selection(*sim, 0);
+        break;
+    case 'C': auto_select = auto_select == CLOSEST ? OFF : CLOSEST; break;
+    case 'E': auto_select = auto_select == ELEVATION ? OFF : ELEVATION; break;
     case 't': show_tracks = !show_tracks; break;
     case 'l': show_labels = !show_labels; break;
     case 'm': greyscale = !greyscale; break;
@@ -770,6 +836,7 @@ static void handle_key(int key, double *speed, double *sim, double *last)
             feed_start(&feeds[i], now());
         break;
     case '/':
+        auto_select = OFF;
         search.active = 1;
         search.found = search.skip = 0;
         search.text[0] = 0;
@@ -798,6 +865,8 @@ int main(int argc, char **argv)
         {"lon", required_argument, NULL, 'x'},
         {"help", no_argument, NULL, 'h'},
         {"version", no_argument, NULL, 'V'},
+        {"auto-closest", no_argument, NULL, 'C'},
+        {"auto-elevation", no_argument, NULL, 'E'},
         {"grey", no_argument, NULL, 'G'},
         {"gray", no_argument, NULL, 'G'},
         {0},
@@ -842,6 +911,8 @@ int main(int argc, char **argv)
             custom_clocks = 1;
             break;
         }
+        case 'C': auto_select = CLOSEST; break;
+        case 'E': auto_select = ELEVATION; break;
         case 'G': greyscale = 1; break;
         case 'a': braille = 0; break;
         case 'b': braille = 1; break;

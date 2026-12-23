@@ -54,10 +54,13 @@ This is automatic under GNU screen.
 .B \-T
 Force 24-bit colour.
 .TP
-.B \-\-auto
+.B \-\-auto\-closest
+Follow the geographically closest satellite (AUTO-C).
+.TP
+.B \-\-auto\-elevation
 Follow the highest satellite above the horizon, or the next to rise within
-48 hours. Keep the current selection if neither exists. Stepping, jumping
-to the closest satellite or starting a search turns this off.
+48 hours (AUTO-E). Keep the current selection if neither exists.
+If both automatic modes are given, the last one wins.
 .TP
 .BR \-\-grey ", " \-\-gray
 Start with the world map in greys;
@@ -98,7 +101,17 @@ closes it.
 Jump to the closest satellite.
 .TP
 .B C
-Toggle automatic selection (see \-\-auto).
+Toggle following the closest satellite, as if pressing
+.B c
+on every frame.
+.TP
+.B E
+Toggle following the highest satellite or the next to rise.
+.PP
+Press the active mode's key again to stop following, or the other key
+to switch modes. Stepping, pressing
+.B c
+or starting a search turns either mode off.
 .TP
 .B /
 Search by name. The match is selected as you type;

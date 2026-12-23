@@ -23,7 +23,8 @@ favour of Brasilia; London is highlighted as the UTC reference.
 | `→` `↓` `n`, `←` `↑` `p` | step to the next farther / nearer satellite |
 | Enter   | details panel (Enter, Esc or Backspace closes) |
 | `c`     | jump to the closest one |
-| `C`     | toggle AUTO (also available at startup with `--auto`) |
+| `C`     | follow the closest satellite (`AUTO-C`, `--auto-closest`) |
+| `E`     | follow the highest satellite or the next to rise (`AUTO-E`, `--auto-elevation`) |
 | `/`     | search by name (Tab next, Esc cancel) |
 | `e`     | edit the clock row              |
 | `t`     | tracks for all satellites       |
@@ -34,7 +35,13 @@ favour of Brasilia; London is highlighted as the UTC reference.
 | `f`     | fetch fresh data                |
 | `q`     | quit                            |
 
-AUTO follows the highest satellite above your horizon, or the next to rise within 48 hours. If neither exists, the selection stays put. Stepping, pressing `c` or starting a search disables AUTO.
+Pressing `C` is like pressing `c` on every frame. `E` follows the satellite
+highest above your horizon, or the next to rise within 48 hours. If neither
+exists, the selection stays put.
+
+Press the same key again to stop following, or the other key to switch modes.
+Stepping, pressing `c` or starting a search turns either mode off. At startup,
+the last of `--auto-closest` and `--auto-elevation` wins.
 
 Satellites are ordered by distance over the ground from your position. The
 order holds while you step through it and is retaken after 30 seconds idle.

@@ -44,7 +44,7 @@ static const char *favorites[] = {"ISS", "SO-50", "AO-91", "RS-44", "AO-07", "PO
  */
 static Sat sats[MAX_SATS];
 static int nsats, sel = -1;
-static int auto_select;
+static enum { OFF, CLOSEST, ELEVATION } auto_select;
 static struct {
     double from, until;
     int idx;
@@ -616,7 +616,9 @@ static void draw_info(Screen *s, int y, double t, double speed, const char *stat
         snprintf(where, sizeof where, "  %.1f%c %.1f%c  %.0f km",
                  fabs(p.lat), p.lat < 0 ? 'S' : 'N',
                  fabs(p.lon), p.lon < 0 ? 'W' : 'E', p.alt);
-        n = snprintf(line, sizeof line, " %s%s%s%s", auto_select ? "AUTO " : "", sat->name,
+        const char *mode = auto_select == CLOSEST ? "AUTO-C " :
+                           auto_select == ELEVATION ? "AUTO-E " : "";
+        n = snprintf(line, sizeof line, " %s%s%s%s", mode, sat->name,
                      *radio ? "  " : "", radio);
         int head = n; /* where the position goes, if it fits */
         double age = (t - sat->epoch) / 86400;
@@ -711,9 +713,20 @@ static void follow_sky(double t)
         sel = rise.idx;
 }
 
-/* draw composes a whole frame for simulated time t, choosing the closest
- * satellite first if none is selected.
+/* update_selection keeps the distance order current and follows the chosen
+ * mode. With no selection yet, start with the closest satellite.
  */
+static void update_selection(double t)
+{
+    if (sel < 0 || auto_select == CLOSEST)
+        step_selection(t, 0);
+    else
+        refresh_rank(t);
+    if (auto_select == ELEVATION && nsats)
+        follow_sky(t);
+}
+
+/* draw composes a whole frame for simulated time t. */
 static void draw(Screen *s, double t, double speed, const char *status)
 {
     if (clocks_picking()) {
@@ -721,12 +734,7 @@ static void draw(Screen *s, double t, double speed, const char *status)
         return;
     }
     int maph = s->h - PANEL_ROWS;
-    if (sel < 0)
-        step_selection(t, 0);
-    else
-        refresh_rank(t);
-    if (auto_select && nsats)
-        follow_sky(t);
+    update_selection(t);
     draw_map(s, maph, t);
     draw_info(s, maph, t, speed, status);
     if (sel >= 0)
@@ -773,7 +781,8 @@ static void usage(FILE *f)
           "  -b             braille tracks, even on the classic Windows console\n"
           "  -2             256 colours (automatic under GNU screen)\n"
           "  -T             force 24-bit colour\n"
-          "  --auto         follow highest satellite or next rise (C toggles)\n"
+          "  --auto-closest    follow the closest satellite (C toggles)\n"
+          "  --auto-elevation  follow the highest satellite or next rise (E toggles)\n"
           "  --grey         start with a greyscale world map (m toggles)\n"
           "  -1             print one frame and exit\n"
           "  -h, --help     this help\n"
@@ -803,18 +812,19 @@ static void handle_key(int key, double *speed, double *sim, double *last)
     switch (key) {
     case 'q': quit = 1; break;
     case 'n': case '\t': case KEY_RIGHT: case KEY_DOWN:
-        auto_select = 0;
+        auto_select = OFF;
         step_selection(*sim, 1);
         break;
     case 'p': case KEY_LEFT: case KEY_UP:
-        auto_select = 0;
+        auto_select = OFF;
         step_selection(*sim, -1);
         break;
     case 'c':
-        auto_select = 0;
+        auto_select = OFF;
         step_selection(*sim, 0);
         break;
-    case 'C': auto_select = !auto_select; break;
+    case 'C': auto_select = auto_select == CLOSEST ? OFF : CLOSEST; break;
+    case 'E': auto_select = auto_select == ELEVATION ? OFF : ELEVATION; break;
     case 't': show_tracks = !show_tracks; break;
     case 'l': show_labels = !show_labels; break;
     case 'm': greyscale = !greyscale; break;
@@ -826,7 +836,7 @@ static void handle_key(int key, double *speed, double *sim, double *last)
             feed_start(&feeds[i], now());
         break;
     case '/':
-        auto_select = 0;
+        auto_select = OFF;
         search.active = 1;
         search.found = search.skip = 0;
         search.text[0] = 0;
@@ -855,7 +865,8 @@ int main(int argc, char **argv)
         {"lon", required_argument, NULL, 'x'},
         {"help", no_argument, NULL, 'h'},
         {"version", no_argument, NULL, 'V'},
-        {"auto", no_argument, NULL, 'C'},
+        {"auto-closest", no_argument, NULL, 'C'},
+        {"auto-elevation", no_argument, NULL, 'E'},
         {"grey", no_argument, NULL, 'G'},
         {"gray", no_argument, NULL, 'G'},
         {0},
@@ -900,7 +911,8 @@ int main(int argc, char **argv)
             custom_clocks = 1;
             break;
         }
-        case 'C': auto_select = 1; break;
+        case 'C': auto_select = CLOSEST; break;
+        case 'E': auto_select = ELEVATION; break;
         case 'G': greyscale = 1; break;
         case 'a': braille = 0; break;
         case 'b': braille = 1; break;
